@@ -8,6 +8,11 @@ plugins {
 val releaseTag: String? = System.getenv("RELEASE_TAG")?.removePrefix("v")?.takeIf { it.isNotBlank() }
 val runNumber: Int? = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
 
+// APK file name: Krish-Game-Space-debug.apk
+base {
+    archivesName.set("Krish-Game-Space")
+}
+
 android {
     namespace = "com.krish.advancegamespace"
     compileSdk = 34

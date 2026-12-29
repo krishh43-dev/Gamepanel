@@ -23,13 +23,13 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
+          name: Krish-Game-Space
           path: app/build/outputs/apk/debug/*.apk
       - name: Name APK for release
-        run: cp app/build/outputs/apk/debug/app-debug.apk "Advance-Game-Space-${RELEASE_TAG:-dev}.apk"
+        run: cp app/build/outputs/apk/debug/Krish-Game-Space-debug.apk "Krish-Game-Space-${RELEASE_TAG:-dev}.apk"
       - name: Attach APK to GitHub Release (tag builds only)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: Advance-Game-Space-*.apk
+          files: Krish-Game-Space-*.apk
           generate_release_notes: true
