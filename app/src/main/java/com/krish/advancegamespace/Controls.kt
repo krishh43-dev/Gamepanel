@@ -110,7 +110,8 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
                 "fg=\$(dumpsys window | grep -m1 mCurrentFocus | grep -o '[A-Za-z0-9_.]*/' | head -n 1 | tr -d /); " +
                 "echo focus=\$fg; " +
                 "for n in \$(dumpsys SurfaceFlinger --list | grep -o \"[^ {}]*\$fg[^ {}]*\" | sort -u | head -n 8); do " +
-                "echo \"layer=\$n frames=\$(dumpsys SurfaceFlinger --latency \"\$n\" | awk 'NF==3 && \$3>0' | wc -l)\"; done"
+                "echo \"layer=\$n frames=\$(dumpsys SurfaceFlinger --latency \"\$n\" | awk 'NF==3 && \$3>0' | wc -l)\"; done; " +
+                "echo '--- timestats:'; dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1; sleep 3; dumpsys SurfaceFlinger --timestats -dump | head -n 60"
             ).trim()
             main.post { rawText?.text = t.ifBlank { "No output. Open a game first, then tap again." } }
         }.start()
