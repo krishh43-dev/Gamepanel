@@ -4,13 +4,13 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
-// Feature rows: key = module name, levels = value -> label (same as WebUI).
 private class Feature(val key: String, val label: String, val levels: List<Pair<String, String>>)
 
 private val FEATURES = listOf(
@@ -21,16 +21,21 @@ private val FEATURES = listOf(
     Feature("touch", "Touch", listOf("balanced" to "Balanced", "smooth" to "Smooth", "fast" to "Fast", "max" to "Max", "ultra" to "Ultra"))
 )
 
-// Performance and Tools pages. Used by both the app and the floating panel.
-// Reads module status every 6 s while started.
-class Controls(private val ctx: Context) {
+// Performance and Tools pages, used by the app and the floating panel.
+// A control keeps the value you chose for 4 s, so the status poll does not move it back.
+class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) -> Unit = {}) {
     private val main = Handler(Looper.getMainLooper())
     private var polling = false
     private var syncing = false
+    private var syncingMonitor = false
+
+    private val holds = HashMap<String, Long>()
 
     private var profile: Segmented? = null
+    private var profileNow: TextView? = null
     private var fpsSeg: Segmented? = null
     private var throttleSwitch: Switch? = null
+    private var engineText: TextView? = null
     private var tGame: Tile? = null
     private var tDnd: Tile? = null
     private var t120: Tile? = null
@@ -63,12 +68,19 @@ class Controls(private val ctx: Context) {
         main.removeCallbacks(pollTask)
     }
 
-    private fun exec(cmd: String, label: String) {
+    private fun hold(key: String) {
+        holds[key] = System.currentTimeMillis() + 4000L
+    }
+
+    private fun held(key: String): Boolean = (holds[key] ?: 0L) > System.currentTimeMillis()
+
+    private fun exec(cmd: String, label: String, key: String? = null) {
+        if (key != null) hold(key)
         Thread {
             Root.run(cmd)
             main.post {
                 Toast.makeText(ctx, label, Toast.LENGTH_SHORT).show()
-                refresh()
+                main.postDelayed({ refresh() }, 1200)
             }
         }.start()
     }
@@ -80,36 +92,102 @@ class Controls(private val ctx: Context) {
         }.start()
     }
 
+    // ---------- actions (optimistic: UI changes now, module gets the command) ----------
+
+    private fun setProfile(v: String) {
+        profile?.select(v)
+        profileNow?.text = "Current: $v"
+        exec("sh ${Root.BIN} profile $v", "Profile: $v", "profile")
+    }
+
+    private fun setThrottle(on: Boolean) {
+        throttleOn = on
+        syncing = true
+        throttleSwitch?.isChecked = on
+        syncing = false
+        tGame?.set(on)
+        exec("sh ${Root.BIN} throttle ${if (on) "on" else "off"}", "Throttle Core ${if (on) "ON" else "OFF"}", "throttle")
+    }
+
+    private fun setDnd(on: Boolean) {
+        dndOn = on
+        tDnd?.set(on)
+        exec(if (on) "cmd notification set_dnd priority" else "cmd notification set_dnd off",
+            if (on) "Do not disturb ON" else "Do not disturb OFF", "zen")
+    }
+
+    private fun setFps(hz: String) {
+        fps120 = hz == "120"
+        t120?.set(fps120)
+        fpsSeg?.select(hz)
+        exec("sh ${Root.BIN} set fps $hz", "Refresh $hz Hz", "fps")
+    }
+
+    private fun cycleMode(key: String, label: String) {
+        val cur = modeChips[key]?.tag as? String ?: "auto"
+        val next = when (cur) {
+            "auto" -> "on"
+            "on" -> "off"
+            else -> "auto"
+        }
+        modeChips[key]?.apply {
+            text = next.uppercase()
+            tag = next
+        }
+        exec("sh ${Root.BIN} mode $key $next", "$label: ${next.uppercase()}", "mode_$key")
+    }
+
     // ---------- Performance page ----------
 
     fun performancePage(): LinearLayout {
         val page = Ui.column(ctx)
 
+        page.addView(Ui.label(ctx, "Monitor"))
+        val mc = Ui.card(ctx)
+        val mrow = Ui.row(ctx)
+        mrow.addView(Ui.textCol(ctx, "Live monitor", "FPS, CPU and GPU graphs with session stats. OFF = no sampling."),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val msw = Ui.switchView(ctx) { on ->
+            if (!syncingMonitor) {
+                Monitor.setOn(ctx, on)
+                onMonitorChange(on)
+                Toast.makeText(ctx, if (on) "Live monitor ON" else "Live monitor OFF", Toast.LENGTH_SHORT).show()
+            }
+        }
+        syncingMonitor = true
+        msw.isChecked = Monitor.isOn(ctx)
+        syncingMonitor = false
+        mrow.addView(msw)
+        mc.addView(mrow)
+        Ui.stack(page, mc, ctx)
+
+        val eng = Ui.text(ctx, "Engine: checking...", 12f, Ui.SUB, true)
+        engineText = eng
+        Ui.stack(page, eng, ctx, 4)
+
         page.addView(Ui.label(ctx, "Game profile"))
         val seg = Segmented(ctx, listOf("battery" to "Battery", "balanced" to "Balanced", "performance" to "Perf", "extreme" to "Extreme")) { v ->
-            exec("sh ${Root.BIN} profile $v", "Profile: $v")
+            setProfile(v)
         }
         profile = seg
-        Ui.stack(page, seg, ctx)
+        Ui.stack(page, seg, ctx, 6)
+        val pn = Ui.text(ctx, "Current: -", 12f, Ui.SUB)
+        profileNow = pn
+        Ui.stack(page, pn, ctx)
 
         page.addView(Ui.label(ctx, "Game mode"))
         val gm = Ui.card(ctx)
         val gmRow = Ui.row(ctx)
         gmRow.addView(Ui.textCol(ctx, "Throttle Core", "CPU and GPU boost, only while gaming"),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val sw = Ui.switchView(ctx) { on ->
-            if (!syncing) exec("sh ${Root.BIN} throttle ${if (on) "on" else "off"}", "Throttle Core ${if (on) "ON" else "OFF"}")
-        }
+        val sw = Ui.switchView(ctx) { on -> if (!syncing) setThrottle(on) }
         throttleSwitch = sw
         gmRow.addView(sw)
         gm.addView(gmRow)
-
         gm.addView(Ui.text(ctx, "Screen refresh rate", 14f, Ui.TEXT, true).apply {
             setPadding(0, Ui.dp(ctx, 14), 0, Ui.dp(ctx, 8))
         })
-        val fs = Segmented(ctx, listOf("90" to "90 Hz", "120" to "120 Hz")) { v ->
-            exec("sh ${Root.BIN} set fps $v", "FPS target $v Hz")
-        }
+        val fs = Segmented(ctx, listOf("90" to "90 Hz", "120" to "120 Hz")) { v -> setFps(v) }
         fpsSeg = fs
         gm.addView(fs)
         Ui.stack(page, gm, ctx)
@@ -121,8 +199,8 @@ class Controls(private val ctx: Context) {
 
         page.addView(Ui.label(ctx, "Quick"))
         Ui.grid(ctx, page, listOf(
-            Tile(ctx, "RAM clean", "Safe") { exec("sh ${Root.BIN} run ram", "RAM cleaned") },
-            Tile(ctx, "Deep clean", "Drop caches") { exec("sh ${Root.BIN} run deep", "Deep clean done") }
+            Tile(ctx, "RAM clean", "Safe", Ui.GREEN) { exec("sh ${Root.BIN} run ram", "RAM cleaned") },
+            Tile(ctx, "Deep clean", "Drop caches", Ui.ORANGE) { exec("sh ${Root.BIN} run deep", "Deep clean done") }
         ))
         return page
     }
@@ -134,7 +212,7 @@ class Controls(private val ctx: Context) {
         val top = Ui.row(ctx)
         top.addView(Ui.text(ctx, f.label, 13f, Ui.TEXT, true),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val lvl = Ui.text(ctx, "-", 12f, Ui.ACCENT, true)
+        val lvl = Ui.text(ctx, "-", 12f, Ui.CYAN, true)
         top.addView(lvl)
         val chip = Ui.chip(ctx, "AUTO") { cycleMode(f.key, f.label) }
         top.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -144,7 +222,7 @@ class Controls(private val ctx: Context) {
 
         val seek = SeekBar(ctx)
         seek.max = f.levels.size - 1
-        seek.progressTintList = ColorStateList.valueOf(Ui.ACCENT)
+        seek.progressTintList = ColorStateList.valueOf(Ui.CYAN)
         seek.progressBackgroundTintList = ColorStateList.valueOf(Ui.TRACK)
         seek.thumbTintList = ColorStateList.valueOf(Ui.ACCENT)
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -157,7 +235,8 @@ class Controls(private val ctx: Context) {
             override fun onStopTrackingTouch(sb: SeekBar) {
                 dragging.remove(f.key)
                 val (value, shown) = f.levels[sb.progress]
-                exec("sh ${Root.BIN} level ${f.key} $value", "${f.label}: $shown")
+                lvl.text = shown
+                exec("sh ${Root.BIN} level ${f.key} $value", "${f.label}: $shown", "level_${f.key}")
             }
         })
         box.addView(seek)
@@ -168,75 +247,76 @@ class Controls(private val ctx: Context) {
         return box
     }
 
-    private fun cycleMode(key: String, label: String) {
-        val cur = modeChips[key]?.tag as? String ?: "auto"
-        val next = when (cur) {
-            "auto" -> "on"
-            "on" -> "off"
-            else -> "auto"
-        }
-        exec("sh ${Root.BIN} mode $key $next", "$label: ${next.uppercase()}")
-    }
-
     // ---------- Tools page ----------
 
     fun toolsPage(): LinearLayout {
         val page = Ui.column(ctx)
-        val bin = Root.BIN
-
-        val tg = Tile(ctx, "Game mode", "Throttle Core") {
-            exec(if (throttleOn) "sh $bin throttle off" else "sh $bin throttle on", if (throttleOn) "Game mode OFF" else "Game mode ON")
-        }
-        val td = Tile(ctx, "Do not disturb", "Alerts off") {
-            exec(if (dndOn) "cmd notification set_dnd off" else "cmd notification set_dnd priority", if (dndOn) "DND OFF" else "DND ON")
-        }
-        val t1 = Tile(ctx, "120 Hz", "Smooth screen") {
-            exec(if (fps120) "sh $bin set fps 90" else "sh $bin set fps 120", if (fps120) "90 Hz" else "120 Hz")
-        }
-        tGame = tg; tDnd = td; t120 = t1
+        val tg = Tile(ctx, "Game mode", "Throttle Core", Ui.GREEN) { setThrottle(!throttleOn) }
+        val td = Tile(ctx, "Do not disturb", "Silence alerts", Ui.PURPLE) { setDnd(!dndOn) }
+        val t1 = Tile(ctx, "120 Hz", "Smooth screen", Ui.CYAN) { setFps(if (fps120) "90" else "120") }
+        tGame = tg
+        tDnd = td
+        t120 = t1
         Ui.grid(ctx, page, listOf(tg, td, t1))
-
         Ui.grid(ctx, page, listOf(
-            Tile(ctx, "Auto", "All features") { exec("sh $bin all auto", "Auto applied") },
-            Tile(ctx, "All boosts", "Max") { exec("sh $bin all on", "All boosts ON") },
-            Tile(ctx, "Cool down", "All OFF") { exec("sh $bin all off", "All boosts OFF") }
+            Tile(ctx, "Auto", "All features", Ui.ACCENT) { exec("sh ${Root.BIN} all auto", "Auto applied") },
+            Tile(ctx, "All boosts", "Max", Ui.ORANGE) { exec("sh ${Root.BIN} all on", "All boosts ON") },
+            Tile(ctx, "Cool down", "All OFF", Ui.PINK) { exec("sh ${Root.BIN} all off", "All boosts OFF") }
         ))
         Ui.grid(ctx, page, listOf(
-            Tile(ctx, "Refresh", "Read status") { refresh() }
+            Tile(ctx, "Read status", "Refresh now", Ui.SUB) { refresh() }
         ))
         return page
     }
 
-    // ---------- state ----------
+    // ---------- state from the module ----------
 
     private fun apply(st: Map<String, String>) {
         syncing = true
-        throttleOn = st["throttle"] == "1"
-        throttleSwitch?.isChecked = throttleOn
-        tGame?.set(throttleOn)
-
-        dndOn = (st["zen"] ?: "0") != "0"
-        tDnd?.set(dndOn)
-
-        val fps = st["fps"] ?: ""
-        fps120 = fps == "120"
-        t120?.set(fps120)
-        fpsSeg?.select(if (fps == "90" || fps == "120") fps else null)
-
-        profile?.select(st["profile"])
+        if (!held("throttle")) {
+            throttleOn = st["throttle"] == "1"
+            throttleSwitch?.isChecked = throttleOn
+            tGame?.set(throttleOn)
+        }
+        if (!held("zen")) {
+            dndOn = (st["zen"] ?: "0") != "0"
+            tDnd?.set(dndOn)
+        }
+        if (!held("fps")) {
+            val f = st["fps"]
+            fps120 = f == "120"
+            t120?.set(fps120)
+            fpsSeg?.select(if (f == "90" || f == "120") f else null)
+        }
+        if (!held("profile")) {
+            val p = st["profile"]
+            profile?.select(p)
+            profileNow?.text = "Current: ${p ?: "-"}"
+        }
         syncing = false
+
+        val d = st["daemon"]
+        engineText?.text = when (d) {
+            "1" -> "Engine: running (game detection on)"
+            "0" -> "Engine: not running. Reboot the phone."
+            else -> "Engine: unknown"
+        }
 
         for (f in FEATURES) {
             val seek = seeks[f.key] ?: continue
-            val idx = f.levels.indexOfFirst { it.first == st["level_${f.key}"] }
-            if (f.key !in dragging && idx >= 0) {
-                seek.progress = idx
-                levelTexts[f.key]?.text = f.levels[idx].second
+            if (!held("level_${f.key}") && f.key !in dragging) {
+                val idx = f.levels.indexOfFirst { it.first == st["level_${f.key}"] }
+                if (idx >= 0) {
+                    seek.progress = idx
+                    levelTexts[f.key]?.text = f.levels[idx].second
+                }
             }
-            val mode = (st["mode_${f.key}"] ?: "auto").lowercase()
-            modeChips[f.key]?.apply {
-                text = mode.uppercase()
-                tag = mode
+            if (!held("mode_${f.key}")) {
+                val mode = (st["mode_${f.key}"] ?: "auto").lowercase()
+                modeChips[f.key]?.apply {
+                    text = mode.uppercase()
+                    tag = mode
+                }
             }
         }
     }

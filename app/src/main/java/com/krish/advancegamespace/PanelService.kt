@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
@@ -24,16 +23,16 @@ import kotlin.math.abs
 
 // Foreground service.
 // - Every 2 s: checks root and the focused app. Game from games.tsv in front -> edge bar appears.
-// - Edge bar: blue, fades after 3 s. Swipe left (or tap) wakes it and opens the panel.
-// - Panel: live FPS/CPU/GPU stats, Performance and Tools tabs (see Controls.kt).
-//   Close with ✕ or swipe right.
-// - Game leaves focus -> bar and panel removed.
+// - Live monitor (optional, default OFF): samples FPS/CPU/GPU once per second while a game runs.
+// - Session: starts when a game comes to front, ends after 3 s without it. Saved only if monitor was on.
+// - Panel: stats, session summary, Performance and Tools tabs. Close with ✕ or swipe right.
 class PanelService : Service() {
     companion object {
         private val PKG = Regex("[A-Za-z0-9_.]+")
         private val FOCUS = Regex("\\s([A-Za-z0-9_.]+)/")
         private val WS = Regex("\\s+")
         private const val IGNORE_PKG = "com.android.systemui"
+        private const val G = "/sys/class/kgsl/kgsl-3d0"
 
         // True while the service is running (read by the app screen).
         @Volatile var alive = false
@@ -48,6 +47,8 @@ class PanelService : Service() {
     // Worker-thread state
     private var gamePkg: String? = null
     private var gameLayer: String? = null
+    private var misses = 0
+    private var zeroStreak = 0
     private var prevCpuTotal = -1L
     private var prevCpuIdle = -1L
     private var prevGpuBusy = -1L
@@ -61,10 +62,15 @@ class PanelService : Service() {
     private var statFps: Stat? = null
     private var statCpu: Stat? = null
     private var statGpu: Stat? = null
-    private val fadeStrip = Runnable { strip?.animate()?.alpha(0f)?.setDuration(300)?.start() }
     private var statusLine: TextView? = null
+    private var sumLine: TextView? = null
+    private var monitorBox: LinearLayout? = null
+    private var offHint: TextView? = null
+    private val fadeStrip = Runnable { strip?.animate()?.alpha(0f)?.setDuration(300)?.start() }
 
-    // Graph history: kept while the game runs, so closing and reopening the panel does not clear the graphs.
+    private var session: Session? = null
+
+    // Graph history: kept until the next game starts, so closing and reopening the panel keeps the graphs.
     private val histFps = ArrayDeque<Float>()
     private val histCpu = ArrayDeque<Float>()
     private val histGpu = ArrayDeque<Float>()
@@ -91,6 +97,7 @@ class PanelService : Service() {
         running = false
         alive = false
         worker?.interrupt()
+        endSession()
         hideAll()
         super.onDestroy()
     }
@@ -157,8 +164,8 @@ class PanelService : Service() {
                         }
                     }
                 }
+                if (gamePkg != null && Monitor.isOn(this)) sampleTick(tick)
                 tick++
-                if (gamePkg != null) sampleOnce()
             } catch (e: Exception) { }
             try { Thread.sleep(1000) } catch (e: InterruptedException) { break }
         }
@@ -172,33 +179,68 @@ class PanelService : Service() {
     private fun checkFocus(fg: String?) {
         if (fg == null || fg == packageName || fg == IGNORE_PKG) return
         if (fg in games) {
+            misses = 0
             if (fg != gamePkg) {
                 gamePkg = fg
-                gameLayer = findLayer(fg)
+                gameLayer = null
+                zeroStreak = 0
                 prevCpuTotal = -1; prevCpuIdle = -1; prevGpuBusy = -1; prevGpuTotal = -1
-                ui.post { showStrip() }
+                gameLayer = findLayer(fg)
+                ui.post { startSession(fg); showStrip() }
             }
         } else if (gamePkg != null) {
-            gamePkg = null
-            gameLayer = null
-            ui.post { hideAll() }
+            // One miss can be a focus flicker, so the game must be gone for 3 checks (~6 s).
+            misses++
+            if (misses >= 3) {
+                misses = 0
+                gamePkg = null
+                gameLayer = null
+                ui.post { endSession(); hideAll() }
+            }
         }
     }
 
+    // Picks the SurfaceFlinger layer that actually presents frames (not a background layer).
     private fun findLayer(pkg: String): String? {
-        val out = Root.run("dumpsys SurfaceFlinger --list | grep -m1 '$pkg'")
-        return out.lines().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() && !it.contains('\'') }
+        val names = Root.run("dumpsys SurfaceFlinger --list | grep '$pkg' | head -n 8")
+            .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.contains('\'') }
+        var best: String? = null
+        var bestCount = 0
+        for (n in names) {
+            val c = frameTimes(Root.run("dumpsys SurfaceFlinger --latency '$n' | head -n 300")).size
+            if (c > bestCount) {
+                bestCount = c
+                best = n
+            }
+        }
+        return best ?: names.firstOrNull()
     }
 
-    private fun sampleOnce() {
+    // Once a second while monitoring. Re-picks the layer when FPS stays 0 (menus, wrong layer).
+    private fun sampleTick(tick: Int) {
+        val pkg = gamePkg ?: return
+        if (gameLayer == null && tick % 5 == 0) gameLayer = findLayer(pkg)
+        val fps = sampleOnce()
+        zeroStreak = if (fps == 0) zeroStreak + 1 else 0
+        if (zeroStreak == 15) {
+            zeroStreak = 0
+            gameLayer = findLayer(pkg)
+        }
+    }
+
+    private fun sampleOnce(): Int? {
         val layer = gameLayer
         val latency = if (layer != null) "dumpsys SurfaceFlinger --latency '$layer' | head -n 300" else "true"
-        val out = Root.run("head -n 1 /proc/stat; echo ---; cat /sys/class/kgsl/kgsl-3d0/gpubusy 2>/dev/null; echo ---; $latency")
-        val parts = out.split("---")
-        val cpu = parseCpu(parts.getOrNull(0).orEmpty())
-        val gpu = parseGpu(parts.getOrNull(1).orEmpty())
-        val fps = if (layer != null) parseFps(parts.getOrNull(2).orEmpty()) else null
+        val out = Root.run(
+            "head -n 1 /proc/stat; echo ---; cat $G/gpu_busy_percentage 2>/dev/null; echo ---; " +
+            "cat $G/gpubusy 2>/dev/null; echo ---; $latency"
+        )
+        val p = out.split("---")
+        val cpu = parseCpu(p.getOrNull(0).orEmpty())
+        val gpu = parseGpu(p.getOrNull(1).orEmpty(), p.getOrNull(2).orEmpty())
+        val fps = if (layer != null) parseFps(p.getOrNull(3).orEmpty()) else null
         ui.post { onSample(fps, cpu, gpu) }
+        return fps
     }
 
     // /proc/stat: cpu user nice system idle iowait irq softirq ...
@@ -219,9 +261,10 @@ class PanelService : Service() {
         return ((dt - (idle - pi)) * 100 / dt).toInt().coerceIn(0, 100)
     }
 
-    // kgsl gpubusy: "busy total" (cumulative counters)
-    private fun parseGpu(s: String): Int? {
-        val f = s.trim().split(WS)
+    // GPU: uses gpu_busy_percentage when the device has it, else the cumulative "busy total" in gpubusy.
+    private fun parseGpu(pct: String, raw: String): Int? {
+        pct.trim().removeSuffix("%").trim().toIntOrNull()?.let { return it.coerceIn(0, 100) }
+        val f = raw.trim().split(WS)
         if (f.size < 2) return null
         val busy = f[0].toLongOrNull() ?: return null
         val total = f[1].toLongOrNull() ?: return null
@@ -236,8 +279,7 @@ class PanelService : Service() {
     }
 
     // SurfaceFlinger --latency: first line is refresh period, then "desired actual present" (ns).
-    // FPS = presented frames in the last second.
-    private fun parseFps(s: String): Int? {
+    private fun frameTimes(s: String): List<Long> {
         val times = ArrayList<Long>()
         for (line in s.lines()) {
             val f = line.trim().split(WS)
@@ -246,9 +288,40 @@ class PanelService : Service() {
             if (t <= 0L || t == Long.MAX_VALUE) continue
             times.add(t)
         }
+        return times
+    }
+
+    // FPS = presented frames in the last second. 0 when the layer shows no new frames.
+    private fun parseFps(s: String): Int {
+        val times = frameTimes(s)
         if (times.size < 2) return 0
         val last = times.max()
         return times.count { it > last - 1_000_000_000L }
+    }
+
+    // ---------- sessions (main thread) ----------
+
+    private fun startSession(pkg: String) {
+        endSession()
+        histFps.clear(); histCpu.clear(); histGpu.clear()
+        session = Session(pkg, System.currentTimeMillis())
+        updateSum()
+    }
+
+    private fun endSession() {
+        val s = session ?: return
+        session = null
+        s.endMs = System.currentTimeMillis()
+        val samples = s.fps.n + s.cpu.n + s.gpu.n
+        if (samples > 0 && s.endMs - s.startMs > 5000) SessionStore.append(this, s.toJson())
+        updateSum()
+    }
+
+    private fun updateSum() {
+        val s = session
+        sumLine?.text = if (s == null) "" else
+            "This session · FPS min ${s.fps.minV() ?: "-"} / avg ${s.fps.avg() ?: "-"} / max ${s.fps.maxV() ?: "-"}" +
+            " · CPU avg ${s.cpu.avg() ?: "-"}% · GPU avg ${s.gpu.avg() ?: "-"}%"
     }
 
     // ---------- main thread: UI ----------
@@ -267,14 +340,20 @@ class PanelService : Service() {
         addHist(histFps, fps)
         addHist(histCpu, cpu)
         addHist(histGpu, gpu)
+        session?.let { s ->
+            fps?.let { s.fps.add(it, skipZero = true) }
+            cpu?.let { s.cpu.add(it) }
+            gpu?.let { s.gpu.add(it) }
+        }
         statFps?.set(fps, fps?.toString() ?: "-")
         statCpu?.set(cpu, cpu?.let { "$it%" } ?: "-")
         statGpu?.set(gpu, gpu?.let { "$it%" } ?: "-")
         statusLine?.text = when {
             fps == null && cpu == null && gpu == null -> "Collecting data... keep playing"
-            cpu == null || gpu == null -> "CPU/GPU data partly missing (GPU: ${if (gpu == null) "not readable" else "ok"})"
+            cpu == null || gpu == null -> "CPU/GPU partly missing (GPU: ${if (gpu == null) "not readable" else "ok"})"
             else -> "Live data OK"
         }
+        updateSum()
     }
 
     private fun addHist(q: ArrayDeque<Float>, v: Int?) {
@@ -286,13 +365,9 @@ class PanelService : Service() {
     // Edge bar: thin blue bar on the right edge. Fades after 3 s but stays touchable.
     private fun showStrip() {
         if (strip == null) {
-            // New game session: start fresh graphs.
-            histFps.clear(); histCpu.clear(); histGpu.clear()
             val box = FrameLayout(this)
             val bar = View(this)
-            bar.background = Ui.bg(this, Ui.ACCENT, 6).apply {
-                alpha = 210
-            }
+            bar.background = Ui.grad(this, Ui.ACCENT, Ui.PURPLE, 6)
             box.addView(bar, FrameLayout.LayoutParams(dp(10), dp(56), Gravity.END or Gravity.CENTER_VERTICAL))
             var startX = 0f
             box.setOnTouchListener { _, e ->
@@ -319,15 +394,20 @@ class PanelService : Service() {
         ui.postDelayed(fadeStrip, 3000)
     }
 
+    private fun applyMonitor(on: Boolean) {
+        monitorBox?.visibility = if (on) View.VISIBLE else View.GONE
+        offHint?.visibility = if (on) View.GONE else View.VISIBLE
+    }
+
     private fun openPanel() {
         if (panel != null) return
         ui.removeCallbacks(fadeStrip)
 
-        val c = Controls(this)
+        val c = Controls(this) { on -> ui.post { applyMonitor(on) } }
         controls = c
 
         val root = Ui.column(this)
-        root.background = Ui.bg(this, 0xF2121419.toInt(), 22, 0x33FFFFFF)
+        root.background = Ui.grad(this, 0xF21B2442.toInt(), 0xF2101319.toInt(), 22, 0x33FFFFFF)
         root.setPadding(dp(14), dp(12), dp(14), dp(12))
 
         // Header: title + close. Swipe right here closes too.
@@ -337,26 +417,38 @@ class PanelService : Service() {
         header.addView(Ui.iconButton(this, "✕") { closePanel() })
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        // Live stats
+        // Monitor section (only when Live monitor is ON)
+        val mon = Ui.column(this)
+        monitorBox = mon
         val stats = Ui.row(this)
         val sFps = Stat(this, "FPS", Ui.GREEN, 165f)
         val sCpu = Stat(this, "CPU", Ui.ACCENT, 100f)
         val sGpu = Stat(this, "GPU", Ui.ORANGE, 100f)
-        sFps.load(histFps); sCpu.load(histCpu); sGpu.load(histGpu)
+        sFps.load(histFps.toList()); sCpu.load(histCpu.toList()); sGpu.load(histGpu.toList())
         statFps = sFps; statCpu = sCpu; statGpu = sGpu
         for (s in listOf(sFps, sCpu, sGpu)) {
             stats.addView(s.view, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(0, 0, dp(6), 0)
             })
         }
-        root.addView(stats, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(10)
-            bottomMargin = dp(6)
-        })
+        mon.addView(stats, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val sum = Ui.text(this, "", 11f, Ui.CYAN, true)
+        sum.setPadding(0, dp(8), 0, 0)
+        sumLine = sum
+        mon.addView(sum, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val sl = Ui.text(this, "Starting...", 10f, Ui.SUB)
         statusLine = sl
-        root.addView(sl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        mon.addView(sl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        mon.setPadding(0, dp(10), 0, dp(6))
+        root.addView(mon, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val hint = Ui.text(this, "Live monitor is OFF. Turn it on in Performance > Live monitor.", 12f, Ui.SUB)
+        hint.setPadding(0, dp(10), 0, dp(10))
+        offHint = hint
+        root.addView(hint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        applyMonitor(Monitor.isOn(this))
 
         // Tabs + pages
         val perf = ScrollView(this)
@@ -378,6 +470,7 @@ class PanelService : Service() {
 
         swipeToClose(header)
         swipeToClose(stats)
+        updateSum()
 
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
@@ -400,24 +493,26 @@ class PanelService : Service() {
         }
     }
 
-    private fun closePanel() {
+    private fun clearPanelRefs() {
         controls?.stop()
         controls = null
         panel?.let { runCatching { wm.removeView(it) } }
         panel = null
         statFps = null; statCpu = null; statGpu = null
         statusLine = null
+        sumLine = null
+        monitorBox = null
+        offHint = null
+    }
+
+    private fun closePanel() {
+        clearPanelRefs()
         wakeStrip()
     }
 
     private fun hideAll() {
         ui.removeCallbacks(fadeStrip)
-        controls?.stop()
-        controls = null
-        panel?.let { runCatching { wm.removeView(it) } }
-        panel = null
-        statFps = null; statCpu = null; statGpu = null
-        statusLine = null
+        clearPanelRefs()
         strip?.let { runCatching { wm.removeView(it) } }
         strip = null
     }
