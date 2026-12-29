@@ -11,7 +11,8 @@
     <application
         android:label="Advance Game Space"
         android:icon="@drawable/logo"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -19,6 +20,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".GamesActivity" android:exported="false" />
+        <activity android:name=".WebUiActivity" android:exported="false" />
         <service
             android:name=".PanelService"
             android:exported="false"
