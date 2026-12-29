@@ -443,34 +443,33 @@ class PanelService : Service() {
         statusLine = sl
         mon.addView(sl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         mon.setPadding(0, dp(10), 0, dp(6))
-        root.addView(mon, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        // Everything below the header goes into one scroll area, so nothing gets cut off.
+        val body = Ui.column(this)
+        body.addView(mon, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val hint = Ui.text(this, "Live monitor is OFF. Turn it on in Performance > Live monitor.", 12f, Ui.SUB)
         hint.setPadding(0, dp(10), 0, dp(10))
         offHint = hint
-        root.addView(hint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        body.addView(hint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         applyMonitor(Monitor.isOn(this))
 
-        // Tabs + pages
-        val perf = ScrollView(this)
-        perf.addView(c.performancePage())
-        val tools = ScrollView(this)
-        tools.addView(c.toolsPage())
+        // Tabs and the selected page, inside the same scroll area
+        val perf = c.performancePage()
+        val tools = c.toolsPage()
         tools.visibility = View.GONE
-
-        val pages = FrameLayout(this)
-        pages.addView(perf, FrameLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT))
-        pages.addView(tools, FrameLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT))
-
         val tabs = Tabs(this, listOf("Performance", "Tools")) { i ->
             perf.visibility = if (i == 0) View.VISIBLE else View.GONE
             tools.visibility = if (i == 1) View.VISIBLE else View.GONE
         }
-        root.addView(tabs.view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        root.addView(pages, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        body.addView(tabs.view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        body.addView(perf, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        body.addView(tools, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val scroll = ScrollView(this)
+        scroll.addView(body, FrameLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        // Only the header closes by swipe, so the stats area can scroll normally.
         swipeToClose(header)
-        swipeToClose(stats)
         updateSum()
 
         val screenW = resources.displayMetrics.widthPixels
