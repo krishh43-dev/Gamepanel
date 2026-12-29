@@ -92,12 +92,26 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
                     (expect != null && !out.contains(expect))
                 if (failed) {
                     if (key != null) holds.remove(key)
-                    Toast.makeText(ctx, "Not applied. Module said: ${out.take(160).ifBlank { "(no output)" }}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(ctx, "Not applied. Module said: ${out.take(300).ifBlank { "(no output)" }}", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(ctx, label, Toast.LENGTH_SHORT).show()
                 }
                 main.postDelayed({ refresh() }, 1200)
             }
+        }.start()
+    }
+
+    // FPS check: the focused game's SurfaceFlinger layers and how many frames each one reports.
+    private fun showFpsCheck() {
+        rawText?.text = "Checking FPS layers..."
+        Thread {
+            val t = Root.run(
+                "fg=\$(dumpsys window | grep -m1 mCurrentFocus | grep -o '[A-Za-z0-9_.]*/' | head -n 1 | tr -d /); " +
+                "echo focus=\$fg; " +
+                "for n in \$(dumpsys SurfaceFlinger --list | grep -o \"[^ {}]*\$fg[^ {}]*\" | sort -u | head -n 8); do " +
+                "echo \"layer=\$n frames=\$(dumpsys SurfaceFlinger --latency \"\$n\" | awk 'NF==3 && \$3>0' | wc -l)\"; done"
+            ).trim()
+            main.post { rawText?.text = t.ifBlank { "No output. Open a game first, then tap again." } }
         }.start()
     }
 
@@ -155,7 +169,7 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
         t120?.set(fps120)
         fpsSeg?.select(hz)
         // Reads fps back from the module, so a value that did not stick is reported instead of shown as set.
-        exec("sh ${Root.BIN} set fps $hz; sh ${Root.BIN} status | grep -m1 '^fps='", "Refresh $hz Hz set", "fps", "fps=$hz")
+        exec("sh ${Root.BIN} set fps $hz; sh ${Root.BIN} status | grep -m1 '^fps='; grep -n '^fps' /data/adb/monster/config", "Refresh $hz Hz set", "fps", "fps=$hz")
     }
 
     private fun cycleMode(key: String, label: String) {
@@ -304,6 +318,9 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
                 exec("if ! sh ${Root.BIN} stats | grep -q daemon=1; then nohup sh -c \"while :; do sh ${Root.MODULE}/bin/watcher.sh; sleep 3; done\" >/dev/null 2>&1 & fi; sleep 3; sh ${Root.BIN} stats | grep -m1 daemon=",
                     "Engine started", "engine", "daemon=1")
             }
+        ))
+        Ui.grid(ctx, page, listOf(
+            Tile(ctx, "FPS check", "Layers + frames", Ui.CYAN) { showFpsCheck() }
         ))
         val raw = Ui.text(ctx, "Tap Read status to see what the module reports.", 10f, Ui.SUB)
         raw.typeface = android.graphics.Typeface.MONOSPACE
