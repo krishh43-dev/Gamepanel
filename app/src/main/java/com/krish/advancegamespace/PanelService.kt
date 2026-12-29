@@ -203,7 +203,8 @@ class PanelService : Service() {
     // Picks the SurfaceFlinger layer that actually presents frames (not a background layer).
     private fun findLayer(pkg: String): String? {
         // Only the layer name token: the --list line also has ids like "relativeParentId=..." that --latency rejects.
-        val names = Root.run("dumpsys SurfaceFlinger --list | grep -o '[^ {}]*$pkg[^ {}]*' | sort -u | head -n 8")
+        // Newest layers are last in the list (their ids are the highest), so keep the last 12 unique names.
+        val names = Root.run("dumpsys SurfaceFlinger --list | grep -o '[^ {}]*$pkg[^ {}]*' | awk '!s[\$0]++' | tail -n 12")
             .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.contains('\'') }
         var best: String? = null
         var bestCount = 0
@@ -223,7 +224,7 @@ class PanelService : Service() {
         if (gameLayer == null && tick % 5 == 0) gameLayer = findLayer(pkg)
         val fps = sampleOnce()
         zeroStreak = if (fps == 0) zeroStreak + 1 else 0
-        if (zeroStreak == 15) {
+        if (zeroStreak == 5) {
             zeroStreak = 0
             gameLayer = findLayer(pkg)
         }
