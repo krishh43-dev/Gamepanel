@@ -81,16 +81,18 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
     private fun held(key: String): Boolean = (holds[key] ?: 0L) > System.currentTimeMillis()
 
     // Runs the module command. Shows the module's answer when it refuses, and drops the hold so the UI shows the real value.
-    private fun exec(cmd: String, label: String, key: String? = null) {
+    // expect: text the module's output must contain, otherwise the change is reported as not applied.
+    private fun exec(cmd: String, label: String, key: String? = null, expect: String? = null) {
         if (key != null) hold(key)
         if (cmd.contains(" level ") || cmd.contains(" mode ") || cmd.contains(" all ")) profileLabel = null
         Thread {
             val out = Root.run(cmd).trim()
             main.post {
-                val failed = out.contains("bad") || out.contains("denied") || out.contains("not found")
+                val failed = out.contains("bad") || out.contains("denied") || out.contains("not found") ||
+                    (expect != null && !out.contains(expect))
                 if (failed) {
                     if (key != null) holds.remove(key)
-                    Toast.makeText(ctx, "Not applied: $out", Toast.LENGTH_LONG).show()
+                    Toast.makeText(ctx, "Not applied. Module said: ${out.take(160).ifBlank { "(no output)" }}", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(ctx, label, Toast.LENGTH_SHORT).show()
                 }
@@ -103,7 +105,7 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
     private fun showRaw() {
         rawText?.text = "Reading..."
         Thread {
-            val t = Root.run("sh ${Root.BIN} status; sh ${Root.BIN} stats").trim()
+            val t = Root.run("sh ${Root.BIN} status; sh ${Root.BIN} stats; echo '--- log:'; tail -n 12 /data/adb/monster/log 2>/dev/null").trim()
             main.post { rawText?.text = t.ifBlank { "No output. Root may be denied for this app." } }
         }.start()
     }
@@ -152,7 +154,8 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
         chosenHz = hz
         t120?.set(fps120)
         fpsSeg?.select(hz)
-        exec("sh ${Root.BIN} set fps $hz", "Refresh $hz Hz", "fps")
+        // Reads fps back from the module, so a value that did not stick is reported instead of shown as set.
+        exec("sh ${Root.BIN} set fps $hz; sh ${Root.BIN} status | grep -m1 '^fps='", "Refresh $hz Hz set", "fps", "fps=$hz")
     }
 
     private fun cycleMode(key: String, label: String) {
@@ -296,7 +299,11 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
             Tile(ctx, "Cool down", "All OFF", Ui.PINK) { exec("sh ${Root.BIN} all off", "All boosts OFF") }
         ))
         Ui.grid(ctx, page, listOf(
-            Tile(ctx, "Read status", "Raw module output", Ui.SUB) { showRaw() }
+            Tile(ctx, "Read status", "Raw module output", Ui.SUB) { showRaw() },
+            Tile(ctx, "Start engine", "Game detection", Ui.GREEN) {
+                exec("if ! sh ${Root.BIN} stats | grep -q daemon=1; then nohup sh -c \"while :; do sh ${Root.MODULE}/bin/watcher.sh; sleep 3; done\" >/dev/null 2>&1 & fi; sleep 3; sh ${Root.BIN} stats | grep -m1 daemon=",
+                    "Engine started", "engine", "daemon=1")
+            }
         ))
         val raw = Ui.text(ctx, "Tap Read status to see what the module reports.", 10f, Ui.SUB)
         raw.typeface = android.graphics.Typeface.MONOSPACE
