@@ -205,9 +205,10 @@ class PanelService : Service() {
     // Picks the SurfaceFlinger layer that actually presents frames (not a background layer).
     private fun findLayer(pkg: String): String? {
         // Only the layer name token: the --list line also has ids like "relativeParentId=..." that --latency rejects.
-        // Newest layers are last in the list (their ids are the highest), so keep the last 12 unique names.
-        val names = Root.run("dumpsys SurfaceFlinger --list | grep -o '[^ {}]*$pkg[^ {}]*' | awk '!s[\$0]++' | tail -n 12")
-            .lines().map { it.trim().trim('(', ')').substringBefore("/@") }.filter { it.isNotEmpty() && !it.contains('\'') }.distinct()
+        // Newest layers are last in the list (their ids are the highest), so keep the last 30 unique names.
+        // Names are used exactly as listed: --latency does not match a trimmed name.
+        val names = Root.run("dumpsys SurfaceFlinger --list | grep -o '[^ {}]*$pkg[^ {}]*' | awk '!s[\$0]++' | tail -n 30")
+            .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.contains('\'') }.distinct()
         var best: String? = null
         var bestCount = 0
         for (n in names) {
@@ -219,6 +220,9 @@ class PanelService : Service() {
         }
         return best ?: names.firstOrNull()
     }
+
+    // "(com.pubg.imobile/.GameActivity#2809)/@0x5430a30" -> "com.pubg.imobile/.GameActivity#2809" (display only)
+    private fun shortName(n: String): String = n.trim('(', ')').substringBefore("/@")
 
     // Once a second while monitoring. Re-picks the layer after 30 s with 0 FPS (menu or wrong layer).
     private fun sampleTick(tick: Int) {
@@ -353,7 +357,7 @@ class PanelService : Service() {
         statFps?.set(fps, fps?.toString() ?: "-")
         statCpu?.set(cpu, cpu?.let { "$it%" } ?: "-")
         statGpu?.set(gpu, gpu?.let { "$it%" } ?: "-")
-        val src = layer?.takeLast(30) ?: "none"
+        val src = layer?.let { shortName(it) }?.takeLast(30) ?: "none"
         statusLine?.text = when {
             layer == null -> "FPS: no layer found for this game. CPU/GPU ${if (gpu == null) "(GPU not readable)" else "OK"}"
             fps == 0 -> "FPS: 0, layer shows no new frames ($src)"
