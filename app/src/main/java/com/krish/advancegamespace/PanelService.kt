@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -18,21 +19,27 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 
-// Foreground service: watches the focused app every 2 s. When a game from games.tsv is in front,
-// a thin strip appears on the right edge. Swipe left (or tap) on it to open the panel.
-// When the game leaves focus, strip and panel are removed.
-// While a game is active, samples FPS / CPU / GPU once per second for the live graphs.
+// Foreground service.
+// - Every 2 s: checks root and the focused app. Game from games.tsv in front -> edge bar appears.
+// - Edge bar: blue, fades out after 3 s. Swipe left (or tap) wakes it / opens the panel.
+// - Panel: live FPS/CPU/GPU + WebUI options (Throttle Core, profiles, boosts, RAM clean, DND, FPS).
+//   Close with ✕ or swipe right.
+// - Game leaves focus -> bar and panel removed.
 class PanelService : Service() {
     companion object {
         private val PKG = Regex("[A-Za-z0-9_.]+")
         private val FOCUS = Regex("\\s([A-Za-z0-9_.]+)/")
         private val WS = Regex("\\s+")
         private const val IGNORE_PKG = "com.android.systemui"
+        private const val BIN = "/data/adb/modules/monster_mode/bin/monster"
+        private const val BLUE = 0xFF0096FF.toInt()
     }
 
     private lateinit var wm: WindowManager
@@ -48,6 +55,7 @@ class PanelService : Service() {
     private var prevCpuIdle = -1L
     private var prevGpuBusy = -1L
     private var prevGpuTotal = -1L
+    private var lastStatus = ""
 
     // Main-thread state
     private var strip: View? = null
@@ -56,6 +64,7 @@ class PanelService : Service() {
     private var fpsGraph: GraphView? = null
     private var cpuGraph: GraphView? = null
     private var gpuGraph: GraphView? = null
+    private val fadeStrip = Runnable { strip?.animate()?.alpha(0f)?.setDuration(300)?.start() }
 
     override fun onCreate() {
         super.onCreate()
@@ -81,7 +90,7 @@ class PanelService : Service() {
         super.onDestroy()
     }
 
-    private var lastStatus = ""
+    // ---------- notification ----------
 
     private fun buildNotification(text: String): Notification {
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "panel") else Notification.Builder(this)
@@ -92,7 +101,7 @@ class PanelService : Service() {
             .build()
     }
 
-    // Shows live status in the notification (worker thread only). Helps debug root / game detection.
+    // Live status in the notification (worker thread only).
     private fun status(text: String) {
         if (text == lastStatus) return
         lastStatus = text
@@ -221,8 +230,8 @@ class PanelService : Service() {
         return ((busy - pb) * 100 / dt).toInt().coerceIn(0, 100)
     }
 
-    // SurfaceFlinger --latency: first line is refresh period, then "desired actual present" in ns.
-    // FPS = number of presented frames in the last second.
+    // SurfaceFlinger --latency: first line is refresh period, then "desired actual present" (ns).
+    // FPS = presented frames in the last second.
     private fun parseFps(s: String): Int? {
         val times = ArrayList<Long>()
         for (line in s.lines()) {
@@ -256,75 +265,135 @@ class PanelService : Service() {
         statusView?.text = "FPS ${fps ?: "-"}   CPU ${cpu?.let { "$it%" } ?: "-"}   GPU ${gpu?.let { "$it%" } ?: "-"}"
     }
 
+    // Edge bar: small blue bar on the right edge. Fades after 3 s, stays touchable.
     private fun showStrip() {
-        if (strip != null) return
-        val v = View(this)
-        v.setBackgroundColor(Color.argb(150, 255, 90, 0))
-        var startX = 0f
-        v.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> startX = e.rawX
-                MotionEvent.ACTION_UP -> {
-                    val dx = startX - e.rawX
-                    if (dx > dp(30) || abs(dx) < dp(10)) openPanel()
-                }
+        if (strip == null) {
+            val box = FrameLayout(this)
+            val bar = View(this)
+            bar.background = GradientDrawable().apply {
+                setColor(Color.argb(210, 0, 150, 255))
+                val r = dp(6).toFloat()
+                cornerRadii = floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
             }
-            true
+            box.addView(bar, FrameLayout.LayoutParams(dp(10), dp(56), Gravity.END or Gravity.CENTER_VERTICAL))
+            var startX = 0f
+            box.setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { startX = e.rawX; wakeStrip() }
+                    MotionEvent.ACTION_UP -> {
+                        val dx = startX - e.rawX
+                        if (dx > dp(20) || abs(dx) < dp(10)) openPanel()
+                    }
+                }
+                true
+            }
+            wm.addView(box, overlayParams(dp(24), dp(72), Gravity.END or Gravity.CENTER_VERTICAL))
+            strip = box
         }
-        wm.addView(v, overlayParams(dp(22), dp(120), Gravity.END or Gravity.CENTER_VERTICAL))
-        strip = v
+        wakeStrip()
+    }
+
+    private fun wakeStrip() {
+        val v = strip ?: return
+        v.animate().cancel()
+        v.alpha = 1f
+        ui.removeCallbacks(fadeStrip)
+        ui.postDelayed(fadeStrip, 3000)
     }
 
     private fun openPanel() {
         if (panel != null) return
+        ui.removeCallbacks(fadeStrip)
+
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(Color.argb(210, 20, 20, 24))
-        root.setPadding(dp(10), dp(8), dp(10), dp(8))
+        root.background = GradientDrawable().apply {
+            setColor(Color.argb(235, 18, 18, 24))
+            cornerRadius = dp(16).toFloat()
+            setStroke(dp(1), Color.argb(160, 0, 150, 255))
+        }
+        root.setPadding(dp(12), dp(10), dp(12), dp(12))
 
-        val title = text("Advance Game Space", 13f, Color.WHITE, true)
+        // Header: title + close (✕). Swipe right here closes too.
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        val title = text("Advance Game Space", 14f, BLUE, true)
+        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(button("✕") { closePanel() })
+        root.addView(header)
+
         val status = text("Sampling...", 12f, Color.WHITE, false)
         statusView = status
+        root.addView(status)
+
         val fg = GraphView(this, Color.rgb(0, 230, 118), 165f)
         val cg = GraphView(this, Color.rgb(41, 182, 246), 100f)
         val gg = GraphView(this, Color.rgb(255, 171, 64), 100f)
         fpsGraph = fg; cpuGraph = cg; gpuGraph = gg
+        root.addView(text("FPS / CPU / GPU", 10f, Color.LTGRAY, false))
+        root.addView(fg, LinearLayout.LayoutParams(-1, dp(28)))
+        root.addView(cg, LinearLayout.LayoutParams(-1, dp(28)))
+        root.addView(gg, LinearLayout.LayoutParams(-1, dp(28)))
 
-        root.addView(title)
-        root.addView(status)
-        root.addView(text("FPS", 10f, Color.WHITE, false))
-        root.addView(fg, LinearLayout.LayoutParams(-1, dp(36)))
-        root.addView(text("CPU", 10f, Color.WHITE, false))
-        root.addView(cg, LinearLayout.LayoutParams(-1, dp(36)))
-        root.addView(text("GPU", 10f, Color.WHITE, false))
-        root.addView(gg, LinearLayout.LayoutParams(-1, dp(36)))
-
-        root.addView(row(
-            button("Game ON") { act("sh ${Root.BIN} throttle on", "Game mode ON") },
-            button("Game OFF") { act("sh ${Root.BIN} throttle off", "Game mode OFF") }
+        // Scrollable options (same as WebUI)
+        val opts = LinearLayout(this)
+        opts.orientation = LinearLayout.VERTICAL
+        opts.addView(section("Throttle Core (Game Mode)"))
+        opts.addView(row(
+            button("🔥 ON") { act("sh $BIN throttle on", "Throttle Core ON") },
+            button("❄️ OFF") { act("sh $BIN throttle off", "Throttle Core OFF") }
         ))
-        root.addView(row(
-            button("DND ON") { act("cmd notification set_dnd priority", "DND ON") },
-            button("DND OFF") { act("cmd notification set_dnd off", "DND OFF") }
+        opts.addView(section("Game profile"))
+        opts.addView(row(
+            button("🔋 Battery") { act("sh $BIN profile battery", "Profile: Battery Saver") },
+            button("⚖️ Balanced") { act("sh $BIN profile balanced", "Profile: Balanced") }
         ))
-        root.addView(row(
-            button("RAM clean") { act("sh ${Root.BIN} run ram", "RAM clean ho gaya") },
-            button("Close") { closePanel() }
+        opts.addView(row(
+            button("🚀 Performance") { act("sh $BIN profile performance", "Profile: Performance") },
+            button("🔥 Extreme") { act("sh $BIN profile extreme", "Profile: Extreme") }
+        ))
+        opts.addView(section("Boosts (all features)"))
+        opts.addView(row(
+            button("🤖 Auto") { act("sh $BIN all auto", "Auto applied") },
+            button("🔥 All ON") { act("sh $BIN all on", "All boosts ON") }
+        ))
+        opts.addView(row(
+            button("❄️ Cool down: all OFF") { act("sh $BIN all off", "All boosts OFF") }
+        ))
+        opts.addView(section("Clean"))
+        opts.addView(row(
+            button("🧹 RAM clean") { act("sh $BIN run ram", "RAM clean ho gaya") },
+            button("🧨 Deep clean") { act("sh $BIN run deep", "Deep clean ho gaya") }
+        ))
+        opts.addView(section("Quick"))
+        opts.addView(row(
+            button("🌙 DND ON") { act("cmd notification set_dnd priority", "DND ON") },
+            button("☀️ DND OFF") { act("cmd notification set_dnd off", "DND OFF") }
+        ))
+        opts.addView(row(
+            button("📺 FPS 90") { act("sh $BIN set fps 90", "FPS target 90") },
+            button("📺 FPS 120") { act("sh $BIN set fps 120", "FPS target 120") }
         ))
 
-        // Swipe right on the title/status/graphs closes the panel (buttons consume their own touches).
-        swipeToClose(title); swipeToClose(status); swipeToClose(fg); swipeToClose(cg); swipeToClose(gg)
+        val scroll = ScrollView(this)
+        scroll.addView(opts)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        wm.addView(root, overlayParams(dp(260), WindowManager.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL))
+        swipeToClose(header); swipeToClose(title); swipeToClose(status); swipeToClose(fg); swipeToClose(cg); swipeToClose(gg)
+
+        val h = (resources.displayMetrics.heightPixels * 0.82).toInt()
+        wm.addView(root, overlayParams(dp(290), h, Gravity.END or Gravity.CENTER_VERTICAL))
         panel = root
     }
 
+    // Swipe right (more than 60dp) closes the panel.
     private fun swipeToClose(v: View) {
         var startX = 0f
         v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> startX = e.rawX
-                MotionEvent.ACTION_UP -> if (e.rawX - startX > dp(80)) closePanel()
+                MotionEvent.ACTION_UP -> if (e.rawX - startX > dp(60)) closePanel()
             }
             true
         }
@@ -335,10 +404,15 @@ class PanelService : Service() {
         panel = null
         statusView = null
         fpsGraph = null; cpuGraph = null; gpuGraph = null
+        wakeStrip()
     }
 
     private fun hideAll() {
-        closePanel()
+        ui.removeCallbacks(fadeStrip)
+        panel?.let { runCatching { wm.removeView(it) } }
+        panel = null
+        statusView = null
+        fpsGraph = null; cpuGraph = null; gpuGraph = null
         strip?.let { runCatching { wm.removeView(it) } }
         strip = null
     }
@@ -351,10 +425,14 @@ class PanelService : Service() {
             if (bold) setTypeface(null, Typeface.BOLD)
         }
 
+    private fun section(label: String): TextView =
+        text(label, 11f, BLUE, true).apply { setPadding(0, dp(8), 0, dp(2)) }
+
     private fun button(label: String, onClick: () -> Unit): Button =
         Button(this).apply {
             text = label
             textSize = 11f
+            isAllCaps = false
             setOnClickListener { onClick() }
         }
 
