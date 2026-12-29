@@ -45,6 +45,7 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
     private var chosenHz: String? = null
     // Profile the user tapped, shown while the module says custom (profile levels + kept refresh).
     private var profileLabel: String? = null
+    private var fpsNote: TextView? = null
 
     private var throttleOn = false
     private var dndOn = false
@@ -169,7 +170,12 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
         t120?.set(fps120)
         fpsSeg?.select(hz)
         // Reads fps back from the module, so a value that did not stick is reported instead of shown as set.
-        exec("sh ${Root.BIN} set fps $hz; sh ${Root.BIN} status | grep -m1 '^fps='; grep -n '^fps' /data/adb/monster/config", "Refresh $hz Hz set", "fps", "fps=$hz")
+        // Throttle Core ON makes the module force fps=auto, so a pick cannot show until it is OFF.
+        if (throttleOn) {
+            exec("sh ${Root.BIN} set fps $hz", "Saved $hz Hz. Throttle Core is ON, so refresh uses Auto until you turn it OFF", "fps")
+        } else {
+            exec("sh ${Root.BIN} set fps $hz; sh ${Root.BIN} status | grep -m1 '^fps='", "Refresh $hz Hz set", "fps", "fps=$hz")
+        }
     }
 
     private fun cycleMode(key: String, label: String) {
@@ -239,6 +245,10 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
         val fs = Segmented(ctx, listOf("90" to "90 Hz", "120" to "120 Hz")) { v -> setFps(v) }
         fpsSeg = fs
         gm.addView(fs)
+        val fn = Ui.text(ctx, "", 11f, Ui.SUB)
+        fn.setPadding(0, Ui.dp(ctx, 8), 0, 0)
+        fpsNote = fn
+        gm.addView(fn)
         Ui.stack(page, gm, ctx)
 
         page.addView(Ui.label(ctx, "Levels: drag slider, tap chip for mode"))
@@ -357,6 +367,10 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
             profileNow?.text = "Current: ${shown ?: "-"}"
         }
         syncing = false
+
+        fpsNote?.text = if (throttleOn)
+            "Throttle Core is ON: refresh is forced to Auto (your display max). Turn Throttle Core OFF to pick 90 or 120 Hz."
+        else "Pick 90 or 120 Hz. It is saved and used during games."
 
         val d = st["daemon"]
         engineText?.text = when (d) {
