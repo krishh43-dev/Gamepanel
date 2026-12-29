@@ -51,6 +51,8 @@ class PanelService : Service() {
     private var zeroStreak = 0
     private var prevCpuTotal = -1L
     private var prevTotalFrames = -1L
+    private var prevTotalMs = 0L
+    private var timestatsOn = false
     private var prevCpuIdle = -1L
     private var prevGpuBusy = -1L
     private var prevGpuTotal = -1L
@@ -165,7 +167,7 @@ class PanelService : Service() {
                         }
                     }
                 }
-                if (gamePkg != null && Monitor.isOn(this)) sampleTick(tick)
+                if (gamePkg != null && Monitor.isOn(this)) sampleTick(tick) else stopTimestats()
                 tick++
             } catch (e: Exception) { }
             try { Thread.sleep(1000) } catch (e: InterruptedException) { break }
@@ -187,8 +189,6 @@ class PanelService : Service() {
                 zeroStreak = 0
                 prevCpuTotal = -1; prevCpuIdle = -1; prevGpuBusy = -1; prevGpuTotal = -1
                 prevTotalFrames = -1L
-                // SurfaceFlinger frame counter (per-layer latency gives 0 frames for this game).
-                Root.run("dumpsys SurfaceFlinger --timestats -enable")
                 ui.post { startSession(fg); showStrip() }
             }
         } else if (gamePkg != null) {
@@ -221,27 +221,43 @@ class PanelService : Service() {
         return best ?: names.firstOrNull()
     }
 
-    // Once a second while monitoring.
+    // While monitoring a game: timestats on (only then), FPS sampled every 2 s to keep the game light.
     private fun sampleTick(tick: Int) {
-        if (gamePkg == null) return
-        sampleOnce()
+        if (!timestatsOn) {
+            Root.run("dumpsys SurfaceFlinger --timestats -enable")
+            timestatsOn = true
+            prevTotalFrames = -1L
+        }
+        if (tick % 2 == 0) sampleOnce()
     }
 
-    // FPS = SurfaceFlinger frames counted in the last second (timestats totalFrames difference).
+    private fun stopTimestats() {
+        if (timestatsOn) {
+            Root.run("dumpsys SurfaceFlinger --timestats -disable")
+            timestatsOn = false
+        }
+    }
+
+    // FPS = SurfaceFlinger frames per second: change of timestats totalFrames over the time between samples.
     private fun sampleOnce(): Int? {
         val out = Root.run(
             "head -n 1 /proc/stat; echo ---; cat $G/gpu_busy_percentage 2>/dev/null; echo ---; " +
-            "cat $G/gpubusy 2>/dev/null; echo ---; dumpsys SurfaceFlinger --timestats -dump | grep -m1 '^totalFrames'"
+            "cat $G/gpubusy 2>/dev/null; echo ---; dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | grep -m1 '^totalFrames'"
         )
         val p = out.split("---")
         val cpu = parseCpu(p.getOrNull(0).orEmpty())
         val gpu = parseGpu(p.getOrNull(1).orEmpty(), p.getOrNull(2).orEmpty())
-        val total = p.getOrNull(3).orEmpty().substringAfter('=', "").trim().toLongOrNull()
+        val total = Regex("totalFrames\\s*=\\s*(\\d+)").find(p.getOrNull(3).orEmpty())?.groupValues?.get(1)?.toLongOrNull()
+        val now = System.currentTimeMillis()
         var fps: Int? = null
         if (total != null) {
             val pt = prevTotalFrames
+            val pms = prevTotalMs
             prevTotalFrames = total
-            if (pt >= 0 && total >= pt) fps = (total - pt).toInt().coerceIn(0, 500)
+            prevTotalMs = now
+            if (pt >= 0 && total >= pt && now > pms) {
+                fps = ((total - pt) * 1000 / (now - pms)).toInt().coerceIn(0, 500)
+            }
         }
         ui.post { onSample(fps, cpu, gpu, null) }
         return fps
