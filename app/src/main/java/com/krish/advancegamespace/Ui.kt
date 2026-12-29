@@ -210,6 +210,8 @@ class Stat(c: Context, label: String, color: Int, max: Float) {
         view.addView(graph, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(c, 22)))
     }
 
+    fun load(list: List<Float>) = graph.load(list)
+
     fun set(v: Int?, shown: String) {
         value.text = shown
         if (v != null) graph.push(v.toFloat())

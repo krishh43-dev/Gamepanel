@@ -19,6 +19,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import kotlin.math.abs
 
 // Foreground service.
@@ -61,6 +62,12 @@ class PanelService : Service() {
     private var statCpu: Stat? = null
     private var statGpu: Stat? = null
     private val fadeStrip = Runnable { strip?.animate()?.alpha(0f)?.setDuration(300)?.start() }
+    private var statusLine: TextView? = null
+
+    // Graph history: kept while the game runs, so closing and reopening the panel does not clear the graphs.
+    private val histFps = ArrayDeque<Float>()
+    private val histCpu = ArrayDeque<Float>()
+    private val histGpu = ArrayDeque<Float>()
 
     override fun onCreate() {
         super.onCreate()
@@ -92,7 +99,7 @@ class PanelService : Service() {
 
     private fun buildNotification(text: String): Notification {
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "panel") else Notification.Builder(this)
-        return b.setContentTitle("Advance Game Space")
+        return b.setContentTitle("Krish Game Space")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
@@ -111,7 +118,7 @@ class PanelService : Service() {
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(NotificationChannel("panel", "Game panel", NotificationManager.IMPORTANCE_LOW))
         }
-        val n = buildNotification("Panel chal raha hai, game ka wait...")
+        val n = buildNotification("Panel running, waiting for a game")
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1, n)
     }
@@ -139,14 +146,14 @@ class PanelService : Service() {
             try {
                 if (tick % 2 == 0) {
                     if (Root.run("id -u").trim() != "0") {
-                        status("Root nahi mila. KernelSU/Magisk me Advance Game Space ko allow karein")
+                        status("Root not granted. Allow Krish Game Space in KernelSU or Magisk")
                     } else {
                         val fg = focusedPackage()
                         if (fg == null) {
-                            status("Root OK, lekin focus padh nahi paya")
+                            status("Root OK, but could not read the focused app")
                         } else {
                             checkFocus(fg)
-                            status(if (gamePkg != null) "Game chal raha: $gamePkg" else "Game ka wait... (abhi: $fg)")
+                            status(if (gamePkg != null) "Game running: $gamePkg" else "Waiting for a game (now: $fg)")
                         }
                     }
                 }
@@ -257,14 +264,30 @@ class PanelService : Service() {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun onSample(fps: Int?, cpu: Int?, gpu: Int?) {
+        addHist(histFps, fps)
+        addHist(histCpu, cpu)
+        addHist(histGpu, gpu)
         statFps?.set(fps, fps?.toString() ?: "-")
         statCpu?.set(cpu, cpu?.let { "$it%" } ?: "-")
         statGpu?.set(gpu, gpu?.let { "$it%" } ?: "-")
+        statusLine?.text = when {
+            fps == null && cpu == null && gpu == null -> "Collecting data... keep playing"
+            cpu == null || gpu == null -> "CPU/GPU data partly missing (GPU: ${if (gpu == null) "not readable" else "ok"})"
+            else -> "Live data OK"
+        }
+    }
+
+    private fun addHist(q: ArrayDeque<Float>, v: Int?) {
+        if (v == null) return
+        q.addLast(v.toFloat())
+        while (q.size > 120) q.removeFirst()
     }
 
     // Edge bar: thin blue bar on the right edge. Fades after 3 s but stays touchable.
     private fun showStrip() {
         if (strip == null) {
+            // New game session: start fresh graphs.
+            histFps.clear(); histCpu.clear(); histGpu.clear()
             val box = FrameLayout(this)
             val bar = View(this)
             bar.background = Ui.bg(this, Ui.ACCENT, 6).apply {
@@ -319,6 +342,7 @@ class PanelService : Service() {
         val sFps = Stat(this, "FPS", Ui.GREEN, 165f)
         val sCpu = Stat(this, "CPU", Ui.ACCENT, 100f)
         val sGpu = Stat(this, "GPU", Ui.ORANGE, 100f)
+        sFps.load(histFps); sCpu.load(histCpu); sGpu.load(histGpu)
         statFps = sFps; statCpu = sCpu; statGpu = sGpu
         for (s in listOf(sFps, sCpu, sGpu)) {
             stats.addView(s.view, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -329,6 +353,10 @@ class PanelService : Service() {
             topMargin = dp(10)
             bottomMargin = dp(6)
         })
+
+        val sl = Ui.text(this, "Starting...", 10f, Ui.SUB)
+        statusLine = sl
+        root.addView(sl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // Tabs + pages
         val perf = ScrollView(this)
@@ -378,6 +406,7 @@ class PanelService : Service() {
         panel?.let { runCatching { wm.removeView(it) } }
         panel = null
         statFps = null; statCpu = null; statGpu = null
+        statusLine = null
         wakeStrip()
     }
 
@@ -388,6 +417,7 @@ class PanelService : Service() {
         panel?.let { runCatching { wm.removeView(it) } }
         panel = null
         statFps = null; statCpu = null; statGpu = null
+        statusLine = null
         strip?.let { runCatching { wm.removeView(it) } }
         strip = null
     }

@@ -26,7 +26,7 @@ class MainActivity : Activity() {
         val col = Ui.column(this)
         col.setPadding(Ui.dp(this, 16), Ui.dp(this, 20), Ui.dp(this, 16), Ui.dp(this, 28))
 
-        col.addView(Ui.text(this, "Advance Game Space", 24f, Ui.TEXT, true))
+        col.addView(Ui.text(this, "Krish Game Space", 24f, Ui.TEXT, true))
         col.addView(Ui.text(this, "Krish Advance Game Mode  •  v${BuildConfig.VERSION_NAME}", 12f, Ui.SUB))
 
         // Floating panel switch
@@ -46,7 +46,7 @@ class MainActivity : Activity() {
         panelSwitch = sw
         prow.addView(sw)
         pcard.addView(prow)
-        val tip = Ui.text(this, "Game khulne par right edge par blue bar aayegi. Usse left swipe karein to panel khulega, right swipe se band hoga.", 11f, Ui.SUB)
+        val tip = Ui.text(this, "When a game opens, a blue bar appears on the right edge. Swipe it left to open the panel, swipe the panel right to close it.", 11f, Ui.SUB)
         tip.setPadding(0, Ui.dp(this, 10), 0, 0)
         pcard.addView(tip)
         Ui.stack(col, pcard, this)
@@ -60,8 +60,8 @@ class MainActivity : Activity() {
         // Games
         col.addView(Ui.label(this, "Games"))
         val gcard = Ui.card(this)
-        gcard.addView(Ui.text(this, "Game list me se game chuniye aur launch karein.", 12f, Ui.SUB))
-        Ui.stack(gcard, Ui.button(this, "Games kholein") {
+        gcard.addView(Ui.text(this, "Pick a game from the list and launch it.", 12f, Ui.SUB))
+        Ui.stack(gcard, Ui.button(this, "Open games") {
             startActivity(Intent(this, GamesActivity::class.java))
         }, this, 0)
         Ui.stack(col, gcard, this)
@@ -69,15 +69,15 @@ class MainActivity : Activity() {
         // Update
         col.addView(Ui.label(this, "Update"))
         val ucard = Ui.card(this)
-        ucard.addView(Ui.text(this, "GitHub release se naya version check karein. App update aur module zip dono yaha se milenge.", 12f, Ui.SUB))
-        Ui.stack(ucard, Ui.button(this, "Update check karein") { Updater.check(this) }, this, 0)
+        ucard.addView(Ui.text(this, "Check GitHub releases for a new app or module version. Both download from here.", 12f, Ui.SUB))
+        Ui.stack(ucard, Ui.button(this, "Check for update") { Updater.check(this) }, this, 0)
         Ui.stack(col, ucard, this)
 
         // Advanced
         col.addView(Ui.label(this, "Advanced"))
         val acard = Ui.card(this)
-        acard.addView(Ui.text(this, "Puri WebUI: sab settings aur diagnostics.", 12f, Ui.SUB))
-        Ui.stack(acard, Ui.button(this, "Full WebUI kholein") {
+        acard.addView(Ui.text(this, "Full module WebUI with all settings and diagnostics.", 12f, Ui.SUB))
+        Ui.stack(acard, Ui.button(this, "Open full WebUI") {
             startActivity(Intent(this, WebUiActivity::class.java))
         }, this, 0)
         Ui.stack(col, acard, this)
@@ -105,12 +105,12 @@ class MainActivity : Activity() {
         syncingPanel = true
         panelSwitch?.isChecked = on
         syncingPanel = false
-        panelHint?.text = if (on) "Chal raha hai. Game khelein to bar dikhegi." else "Band hai. Chalu karne ke liye switch ON karein."
+        panelHint?.text = if (on) "Running. The bar appears when a game opens." else "Off. Turn the switch on to start."
     }
 
     private fun startPanel() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "Pehle 'Display over other apps' allow karein", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "First allow 'Display over other apps'", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }

@@ -27,13 +27,13 @@ object Updater {
     private class Release(val tag: String, val body: String, val apkUrl: String?, val zipUrl: String?)
 
     fun check(act: Activity) {
-        Toast.makeText(act, "Update check ho raha hai...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(act, "Checking for update...", Toast.LENGTH_SHORT).show()
         Thread {
             try {
                 val rel = fetchLatest()
                 act.runOnUiThread {
                     if (isNewer(rel.tag, BuildConfig.VERSION_NAME)) showDialog(act, rel)
-                    else Toast.makeText(act, "Aap latest version pe ho (${BuildConfig.VERSION_NAME})", Toast.LENGTH_SHORT).show()
+                    else Toast.makeText(act, "You are on the latest version (${BuildConfig.VERSION_NAME})", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 act.runOnUiThread { showError(act, explain(e)) }
@@ -44,12 +44,12 @@ object Updater {
     private fun fetchLatest(): Release {
         val c = URL(API).openConnection() as HttpURLConnection
         c.setRequestProperty("Accept", "application/vnd.github+json")
-        c.setRequestProperty("User-Agent", "AdvanceGameSpace")
+        c.setRequestProperty("User-Agent", "KrishGameSpace")
         c.connectTimeout = 15000
         c.readTimeout = 15000
         val code = c.responseCode
-        if (code == 404) throw IllegalStateException("GitHub par abhi koi release nahi hai. Release banayein (tag v1.0.1) aur APK attach hoga.")
-        if (code != 200) throw IllegalStateException("GitHub ne error diya: HTTP $code")
+        if (code == 404) throw IllegalStateException("No GitHub release yet. Create a release (tag v1.0.1) with the APK attached.")
+        if (code != 200) throw IllegalStateException("GitHub returned HTTP $code")
         val json = JSONObject(c.inputStream.bufferedReader().readText())
         val tag = json.optString("tag_name").removePrefix("v")
         var apk: String? = null
@@ -68,14 +68,14 @@ object Updater {
     }
 
     private fun explain(e: Exception): String = when (e) {
-        is UnknownHostException -> "Internet nahi mil raha (DNS fail). Wi-Fi ya mobile data check karein."
-        is SocketTimeoutException -> "Connection timeout. Internet slow hai, phir try karein."
-        is SSLException -> "Secure connection fail hua. Date/time check karein."
+        is UnknownHostException -> "No internet (DNS failed). Check Wi-Fi or mobile data."
+        is SocketTimeoutException -> "Connection timed out. Try again."
+        is SSLException -> "Secure connection failed. Check the date and time."
         else -> e.message ?: e.javaClass.simpleName
     }
 
     private fun showError(act: Activity, msg: String) {
-        AlertDialog.Builder(act).setTitle("Update check fail").setMessage(msg).setPositiveButton("OK", null).show()
+        AlertDialog.Builder(act).setTitle("Update check failed").setMessage(msg).setPositiveButton("OK", null).show()
     }
 
     private fun isNewer(remote: String, local: String): Boolean {
@@ -91,22 +91,22 @@ object Updater {
 
     private fun showDialog(act: Activity, rel: Release) {
         val b = AlertDialog.Builder(act)
-            .setTitle("Naya version v${rel.tag} mila")
-            .setMessage(rel.body.take(800).ifBlank { "Naya update available hai." })
+            .setTitle("New version v${rel.tag} available")
+            .setMessage(rel.body.take(800).ifBlank { "A new update is available." })
         val apk = rel.apkUrl
         val zip = rel.zipUrl
-        if (apk != null) b.setPositiveButton("App update") { _, _ -> installApk(act, apk) }
+        if (apk != null) b.setPositiveButton("Update app") { _, _ -> installApk(act, apk) }
         if (zip != null) b.setNeutralButton("Module zip") { _, _ -> downloadZip(act, zip) }
-        b.setNegativeButton("Baad me", null).show()
+        b.setNegativeButton("Later", null).show()
     }
 
     private fun installApk(act: Activity, url: String) {
         if (Build.VERSION.SDK_INT >= 26 && !act.packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(act, "Pehle is app ko 'Unknown apps install' ki permission dein", Toast.LENGTH_LONG).show()
+            Toast.makeText(act, "First allow 'Install unknown apps' for this app", Toast.LENGTH_LONG).show()
             act.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${act.packageName}")))
             return
         }
-        Toast.makeText(act, "App update download ho raha hai...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(act, "Downloading app update...", Toast.LENGTH_SHORT).show()
         Thread {
             try {
                 val dir = File(act.cacheDir, "updates").apply { mkdirs() }
@@ -118,7 +118,7 @@ object Updater {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 act.runOnUiThread { act.startActivity(i) }
             } catch (e: Exception) {
-                act.runOnUiThread { showError(act, "APK download fail: ${explain(e)}") }
+                act.runOnUiThread { showError(act, "APK download failed: ${explain(e)}") }
             }
         }.start()
     }
@@ -131,7 +131,7 @@ object Updater {
             .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
         dm.enqueue(req)
-        Toast.makeText(act, "Module zip Downloads me aa raha hai. KernelSU/Magisk me install karein.", Toast.LENGTH_LONG).show()
+        Toast.makeText(act, "Module zip is downloading to Downloads. Install it in KernelSU or Magisk.", Toast.LENGTH_LONG).show()
     }
 
     private fun download(url: String, file: File) {

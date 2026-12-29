@@ -95,7 +95,7 @@ class Controls(private val ctx: Context) {
         page.addView(Ui.label(ctx, "Game mode"))
         val gm = Ui.card(ctx)
         val gmRow = Ui.row(ctx)
-        gmRow.addView(Ui.textCol(ctx, "Throttle Core", "CPU aur GPU boost, sirf game ke waqt"),
+        gmRow.addView(Ui.textCol(ctx, "Throttle Core", "CPU and GPU boost, only while gaming"),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val sw = Ui.switchView(ctx) { on ->
             if (!syncing) exec("sh ${Root.BIN} throttle ${if (on) "on" else "off"}", "Throttle Core ${if (on) "ON" else "OFF"}")
@@ -114,15 +114,15 @@ class Controls(private val ctx: Context) {
         gm.addView(fs)
         Ui.stack(page, gm, ctx)
 
-        page.addView(Ui.label(ctx, "Levels: slider se level, chip se mode"))
+        page.addView(Ui.label(ctx, "Levels: drag slider, tap chip for mode"))
         val lv = Ui.card(ctx)
         for (f in FEATURES) lv.addView(featureRow(f))
         Ui.stack(page, lv, ctx)
 
         page.addView(Ui.label(ctx, "Quick"))
         Ui.grid(ctx, page, listOf(
-            Tile(ctx, "RAM clean", "Safe") { exec("sh ${Root.BIN} run ram", "RAM clean ho gaya") },
-            Tile(ctx, "Deep clean", "Cache drop") { exec("sh ${Root.BIN} run deep", "Deep clean ho gaya") }
+            Tile(ctx, "RAM clean", "Safe") { exec("sh ${Root.BIN} run ram", "RAM cleaned") },
+            Tile(ctx, "Deep clean", "Drop caches") { exec("sh ${Root.BIN} run deep", "Deep clean done") }
         ))
         return page
     }
@@ -187,7 +187,7 @@ class Controls(private val ctx: Context) {
         val tg = Tile(ctx, "Game mode", "Throttle Core") {
             exec(if (throttleOn) "sh $bin throttle off" else "sh $bin throttle on", if (throttleOn) "Game mode OFF" else "Game mode ON")
         }
-        val td = Tile(ctx, "Do not disturb", "Alerts band") {
+        val td = Tile(ctx, "Do not disturb", "Alerts off") {
             exec(if (dndOn) "cmd notification set_dnd off" else "cmd notification set_dnd priority", if (dndOn) "DND OFF" else "DND ON")
         }
         val t1 = Tile(ctx, "120 Hz", "Smooth screen") {
@@ -197,12 +197,12 @@ class Controls(private val ctx: Context) {
         Ui.grid(ctx, page, listOf(tg, td, t1))
 
         Ui.grid(ctx, page, listOf(
-            Tile(ctx, "Auto", "Sab features") { exec("sh $bin all auto", "Auto applied") },
+            Tile(ctx, "Auto", "All features") { exec("sh $bin all auto", "Auto applied") },
             Tile(ctx, "All boosts", "Max") { exec("sh $bin all on", "All boosts ON") },
-            Tile(ctx, "Cool down", "Sab OFF") { exec("sh $bin all off", "All boosts OFF") }
+            Tile(ctx, "Cool down", "All OFF") { exec("sh $bin all off", "All boosts OFF") }
         ))
         Ui.grid(ctx, page, listOf(
-            Tile(ctx, "Refresh", "Status padho") { refresh() }
+            Tile(ctx, "Refresh", "Read status") { refresh() }
         ))
         return page
     }

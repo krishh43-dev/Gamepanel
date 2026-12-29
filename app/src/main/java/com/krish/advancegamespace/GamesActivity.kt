@@ -27,7 +27,7 @@ class GamesActivity : Activity() {
         list.setOnItemClickListener { _, _, pos, _ ->
             val g = games[pos]
             val i = packageManager.getLaunchIntentForPackage(g.pkg)
-            if (i == null) Toast.makeText(this, "Ye game installed nahi hai", Toast.LENGTH_SHORT).show()
+            if (i == null) Toast.makeText(this, "This game is not installed", Toast.LENGTH_SHORT).show()
             else startActivity(i)
         }
         setContentView(list)
