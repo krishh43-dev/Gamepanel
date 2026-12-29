@@ -239,7 +239,7 @@ class PanelService : Service() {
         val cpu = parseCpu(p.getOrNull(0).orEmpty())
         val gpu = parseGpu(p.getOrNull(1).orEmpty(), p.getOrNull(2).orEmpty())
         val fps = if (layer != null) parseFps(p.getOrNull(3).orEmpty()) else null
-        ui.post { onSample(fps, cpu, gpu) }
+        ui.post { onSample(fps, cpu, gpu, layer) }
         return fps
     }
 
@@ -336,7 +336,7 @@ class PanelService : Service() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun onSample(fps: Int?, cpu: Int?, gpu: Int?) {
+    private fun onSample(fps: Int?, cpu: Int?, gpu: Int?, layer: String?) {
         addHist(histFps, fps)
         addHist(histCpu, cpu)
         addHist(histGpu, gpu)
@@ -348,10 +348,11 @@ class PanelService : Service() {
         statFps?.set(fps, fps?.toString() ?: "-")
         statCpu?.set(cpu, cpu?.let { "$it%" } ?: "-")
         statGpu?.set(gpu, gpu?.let { "$it%" } ?: "-")
+        val src = layer?.takeLast(30) ?: "none"
         statusLine?.text = when {
-            fps == null && cpu == null && gpu == null -> "Collecting data... keep playing"
-            cpu == null || gpu == null -> "CPU/GPU partly missing (GPU: ${if (gpu == null) "not readable" else "ok"})"
-            else -> "Live data OK"
+            layer == null -> "FPS: no layer found for this game. CPU/GPU ${if (gpu == null) "(GPU not readable)" else "OK"}"
+            fps == 0 -> "FPS: 0, layer shows no new frames ($src)"
+            else -> "FPS layer: $src · CPU ${if (cpu == null) "-" else "OK"} · GPU ${if (gpu == null) "not readable" else "OK"}"
         }
         updateSum()
     }

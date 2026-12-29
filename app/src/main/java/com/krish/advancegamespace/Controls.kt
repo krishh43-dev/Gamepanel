@@ -39,6 +39,7 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
     private var tGame: Tile? = null
     private var tDnd: Tile? = null
     private var t120: Tile? = null
+    private var rawText: TextView? = null
 
     private var throttleOn = false
     private var dndOn = false
@@ -74,20 +75,36 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
 
     private fun held(key: String): Boolean = (holds[key] ?: 0L) > System.currentTimeMillis()
 
+    // Runs the module command. Shows the module's answer when it refuses, and drops the hold so the UI shows the real value.
     private fun exec(cmd: String, label: String, key: String? = null) {
         if (key != null) hold(key)
         Thread {
-            Root.run(cmd)
+            val out = Root.run(cmd).trim()
             main.post {
-                Toast.makeText(ctx, label, Toast.LENGTH_SHORT).show()
+                val failed = out.contains("bad") || out.contains("denied") || out.contains("not found")
+                if (failed) {
+                    if (key != null) holds.remove(key)
+                    Toast.makeText(ctx, "Not applied: $out", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(ctx, label, Toast.LENGTH_SHORT).show()
+                }
                 main.postDelayed({ refresh() }, 1200)
             }
         }.start()
     }
 
+    // Raw module output (status + stats) for checking exactly what the module reports.
+    private fun showRaw() {
+        rawText?.text = "Reading..."
+        Thread {
+            val t = Root.run("sh ${Root.BIN} status; sh ${Root.BIN} stats").trim()
+            main.post { rawText?.text = t.ifBlank { "No output. Root may be denied for this app." } }
+        }.start()
+    }
+
     fun refresh() {
         Thread {
-            val st = parseKv(Root.run("sh ${Root.BIN} status; echo zen=\$(settings get global zen_mode)"))
+            val st = parseKv(Root.run("sh ${Root.BIN} status; sh ${Root.BIN} stats; echo zen=\$(settings get global zen_mode)"))
             main.post { apply(st) }
         }.start()
     }
@@ -264,8 +281,13 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
             Tile(ctx, "Cool down", "All OFF", Ui.PINK) { exec("sh ${Root.BIN} all off", "All boosts OFF") }
         ))
         Ui.grid(ctx, page, listOf(
-            Tile(ctx, "Read status", "Refresh now", Ui.SUB) { refresh() }
+            Tile(ctx, "Read status", "Raw module output", Ui.SUB) { showRaw() }
         ))
+        val raw = Ui.text(ctx, "Tap Read status to see what the module reports.", 10f, Ui.SUB)
+        raw.typeface = android.graphics.Typeface.MONOSPACE
+        raw.setTextIsSelectable(true)
+        rawText = raw
+        Ui.stack(page, Ui.card(ctx).apply { addView(raw) }, ctx, 0)
         return page
     }
 
