@@ -81,17 +81,30 @@ class PanelService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundCompat() {
-        val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(NotificationChannel("panel", "Game panel", NotificationManager.IMPORTANCE_LOW))
-        }
+    private var lastStatus = ""
+
+    private fun buildNotification(text: String): Notification {
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "panel") else Notification.Builder(this)
-        val n = b.setContentTitle("Advance Game Space")
-            .setContentText("Game panel chal raha hai")
+        return b.setContentTitle("Advance Game Space")
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .build()
+    }
+
+    // Shows live status in the notification (worker thread only). Helps debug root / game detection.
+    private fun status(text: String) {
+        if (text == lastStatus) return
+        lastStatus = text
+        getSystemService(NotificationManager::class.java).notify(1, buildNotification(text))
+    }
+
+    private fun startForegroundCompat() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(NotificationChannel("panel", "Game panel", NotificationManager.IMPORTANCE_LOW))
+        }
+        val n = buildNotification("Panel chal raha hai, game ka wait...")
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1, n)
     }
@@ -117,7 +130,19 @@ class PanelService : Service() {
         var tick = 0
         while (running) {
             try {
-                if (tick % 2 == 0) checkFocus(focusedPackage())
+                if (tick % 2 == 0) {
+                    if (Root.run("id -u").trim() != "0") {
+                        status("Root nahi mila. KernelSU/Magisk me Advance Game Space ko allow karein")
+                    } else {
+                        val fg = focusedPackage()
+                        if (fg == null) {
+                            status("Root OK, lekin focus padh nahi paya")
+                        } else {
+                            checkFocus(fg)
+                            status(if (gamePkg != null) "Game chal raha: $gamePkg" else "Game ka wait... (abhi: $fg)")
+                        }
+                    }
+                }
                 tick++
                 if (gamePkg != null) sampleOnce()
             } catch (e: Exception) { }
