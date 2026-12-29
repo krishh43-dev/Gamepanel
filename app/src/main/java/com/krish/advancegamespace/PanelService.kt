@@ -50,9 +50,6 @@ class PanelService : Service() {
     private var misses = 0
     private var zeroStreak = 0
     private var prevCpuTotal = -1L
-    private var prevTotalFrames = -1L
-    private var prevTotalMs = 0L
-    private var timestatsOn = false
     private var prevCpuIdle = -1L
     private var prevGpuBusy = -1L
     private var prevGpuTotal = -1L
@@ -167,7 +164,7 @@ class PanelService : Service() {
                         }
                     }
                 }
-                if (gamePkg != null && Monitor.isOn(this)) sampleTick(tick) else stopTimestats()
+                if (gamePkg != null && Monitor.isOn(this)) sampleTick(tick)
                 tick++
             } catch (e: Exception) { }
             try { Thread.sleep(1000) } catch (e: InterruptedException) { break }
@@ -188,7 +185,9 @@ class PanelService : Service() {
                 gameLayer = null
                 zeroStreak = 0
                 prevCpuTotal = -1; prevCpuIdle = -1; prevGpuBusy = -1; prevGpuTotal = -1
-                prevTotalFrames = -1L
+                // Frame stats dump is heavy (it stalls the game), so FPS uses per-layer latency again.
+                Root.run("dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1")
+                gameLayer = findLayer(fg)
                 ui.post { startSession(fg); showStrip() }
             }
         } else if (gamePkg != null) {
@@ -208,7 +207,7 @@ class PanelService : Service() {
         // Only the layer name token: the --list line also has ids like "relativeParentId=..." that --latency rejects.
         // Newest layers are last in the list (their ids are the highest), so keep the last 12 unique names.
         val names = Root.run("dumpsys SurfaceFlinger --list | grep -o '[^ {}]*$pkg[^ {}]*' | awk '!s[\$0]++' | tail -n 12")
-            .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.contains('\'') }
+            .lines().map { it.trim().trim('(', ')').substringBefore("/@") }.filter { it.isNotEmpty() && !it.contains('\'') }.distinct()
         var best: String? = null
         var bestCount = 0
         for (n in names) {
@@ -221,45 +220,31 @@ class PanelService : Service() {
         return best ?: names.firstOrNull()
     }
 
-    // While monitoring a game: timestats on (only then), FPS sampled every 2 s to keep the game light.
+    // Once a second while monitoring. Re-picks the layer after 30 s with 0 FPS (menu or wrong layer).
     private fun sampleTick(tick: Int) {
-        if (!timestatsOn) {
-            Root.run("dumpsys SurfaceFlinger --timestats -enable")
-            timestatsOn = true
-            prevTotalFrames = -1L
-        }
-        if (tick % 2 == 0) sampleOnce()
-    }
-
-    private fun stopTimestats() {
-        if (timestatsOn) {
-            Root.run("dumpsys SurfaceFlinger --timestats -disable")
-            timestatsOn = false
+        val pkg = gamePkg ?: return
+        if (gameLayer == null && tick % 5 == 0) gameLayer = findLayer(pkg)
+        val fps = sampleOnce()
+        zeroStreak = if (fps == 0) zeroStreak + 1 else 0
+        if (zeroStreak == 30) {
+            zeroStreak = 0
+            gameLayer = findLayer(pkg)
         }
     }
 
-    // FPS = SurfaceFlinger frames per second: change of timestats totalFrames over the time between samples.
+    // FPS = frames the game layer presented in the last second (SurfaceFlinger --latency).
     private fun sampleOnce(): Int? {
+        val layer = gameLayer
+        val latency = if (layer != null) "dumpsys SurfaceFlinger --latency '$layer' | head -n 300" else "true"
         val out = Root.run(
             "head -n 1 /proc/stat; echo ---; cat $G/gpu_busy_percentage 2>/dev/null; echo ---; " +
-            "cat $G/gpubusy 2>/dev/null; echo ---; dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | grep -m1 '^totalFrames'"
+            "cat $G/gpubusy 2>/dev/null; echo ---; $latency"
         )
         val p = out.split("---")
         val cpu = parseCpu(p.getOrNull(0).orEmpty())
         val gpu = parseGpu(p.getOrNull(1).orEmpty(), p.getOrNull(2).orEmpty())
-        val total = Regex("totalFrames\\s*=\\s*(\\d+)").find(p.getOrNull(3).orEmpty())?.groupValues?.get(1)?.toLongOrNull()
-        val now = System.currentTimeMillis()
-        var fps: Int? = null
-        if (total != null) {
-            val pt = prevTotalFrames
-            val pms = prevTotalMs
-            prevTotalFrames = total
-            prevTotalMs = now
-            if (pt >= 0 && total >= pt && now > pms) {
-                fps = ((total - pt) * 1000 / (now - pms)).toInt().coerceIn(0, 500)
-            }
-        }
-        ui.post { onSample(fps, cpu, gpu, null) }
+        val fps = if (layer != null) parseFps(p.getOrNull(3).orEmpty()) else null
+        ui.post { onSample(fps, cpu, gpu, layer) }
         return fps
     }
 
@@ -368,9 +353,11 @@ class PanelService : Service() {
         statFps?.set(fps, fps?.toString() ?: "-")
         statCpu?.set(cpu, cpu?.let { "$it%" } ?: "-")
         statGpu?.set(gpu, gpu?.let { "$it%" } ?: "-")
+        val src = layer?.takeLast(30) ?: "none"
         statusLine?.text = when {
-            fps == null -> "FPS: collecting (first second)... · CPU ${if (cpu == null) "-" else "OK"} · GPU ${if (gpu == null) "not readable" else "OK"}"
-            else -> "FPS from SurfaceFlinger frames · CPU ${if (cpu == null) "-" else "OK"} · GPU ${if (gpu == null) "not readable" else "OK"}"
+            layer == null -> "FPS: no layer found for this game. CPU/GPU ${if (gpu == null) "(GPU not readable)" else "OK"}"
+            fps == 0 -> "FPS: 0, layer shows no new frames ($src)"
+            else -> "FPS layer: $src · CPU ${if (cpu == null) "-" else "OK"} · GPU ${if (gpu == null) "not readable" else "OK"}"
         }
         updateSum()
     }
