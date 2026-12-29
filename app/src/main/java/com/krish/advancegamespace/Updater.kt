@@ -13,11 +13,14 @@ import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
-// Checks the latest GitHub Release. Shows changelog and offers:
-//  - app update (*.apk asset) -> downloaded in the app and installed
-//  - module zip (module.zip asset) -> downloaded to Downloads, install it from KernelSU/Magisk
+// Checks the latest GitHub Release.
+//  - *.apk asset  -> downloaded inside the app and installed
+//  - *.zip asset  -> module zip, downloaded to Downloads
 object Updater {
     private const val API = "https://api.github.com/repos/krishh43-dev/gamepanel/releases/latest"
 
@@ -26,27 +29,29 @@ object Updater {
     fun check(act: Activity) {
         Toast.makeText(act, "Update check ho raha hai...", Toast.LENGTH_SHORT).show()
         Thread {
-            val rel = try { fetchLatest() } catch (e: Exception) { null }
-            act.runOnUiThread {
-                when {
-                    rel == null -> Toast.makeText(act, "Update check fail. Internet dekhein.", Toast.LENGTH_LONG).show()
-                    isNewer(rel.tag, BuildConfig.VERSION_NAME) -> showDialog(act, rel)
-                    else -> Toast.makeText(act, "Aap latest version pe ho (${BuildConfig.VERSION_NAME})", Toast.LENGTH_SHORT).show()
+            try {
+                val rel = fetchLatest()
+                act.runOnUiThread {
+                    if (isNewer(rel.tag, BuildConfig.VERSION_NAME)) showDialog(act, rel)
+                    else Toast.makeText(act, "Aap latest version pe ho (${BuildConfig.VERSION_NAME})", Toast.LENGTH_SHORT).show()
                 }
+            } catch (e: Exception) {
+                act.runOnUiThread { showError(act, explain(e)) }
             }
         }.start()
     }
 
-    private fun fetchLatest(): Release? {
+    private fun fetchLatest(): Release {
         val c = URL(API).openConnection() as HttpURLConnection
         c.setRequestProperty("Accept", "application/vnd.github+json")
         c.setRequestProperty("User-Agent", "AdvanceGameSpace")
         c.connectTimeout = 15000
         c.readTimeout = 15000
-        if (c.responseCode != 200) return null
+        val code = c.responseCode
+        if (code == 404) throw IllegalStateException("GitHub par abhi koi release nahi hai. Release banayein (tag v1.0.1) aur APK attach hoga.")
+        if (code != 200) throw IllegalStateException("GitHub ne error diya: HTTP $code")
         val json = JSONObject(c.inputStream.bufferedReader().readText())
         val tag = json.optString("tag_name").removePrefix("v")
-        val body = json.optString("body")
         var apk: String? = null
         var zip: String? = null
         val assets = json.optJSONArray("assets")
@@ -59,7 +64,18 @@ object Updater {
                 if (name.endsWith(".zip")) zip = url
             }
         }
-        return Release(tag, body, apk, zip)
+        return Release(tag, json.optString("body"), apk, zip)
+    }
+
+    private fun explain(e: Exception): String = when (e) {
+        is UnknownHostException -> "Internet nahi mil raha (DNS fail). Wi-Fi ya mobile data check karein."
+        is SocketTimeoutException -> "Connection timeout. Internet slow hai, phir try karein."
+        is SSLException -> "Secure connection fail hua. Date/time check karein."
+        else -> e.message ?: e.javaClass.simpleName
+    }
+
+    private fun showError(act: Activity, msg: String) {
+        AlertDialog.Builder(act).setTitle("Update check fail").setMessage(msg).setPositiveButton("OK", null).show()
     }
 
     private fun isNewer(remote: String, local: String): Boolean {
@@ -86,7 +102,7 @@ object Updater {
 
     private fun installApk(act: Activity, url: String) {
         if (Build.VERSION.SDK_INT >= 26 && !act.packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(act, "Pehle is app ko 'unknown apps install' ki permission dein", Toast.LENGTH_LONG).show()
+            Toast.makeText(act, "Pehle is app ko 'Unknown apps install' ki permission dein", Toast.LENGTH_LONG).show()
             act.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${act.packageName}")))
             return
         }
@@ -102,7 +118,7 @@ object Updater {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 act.runOnUiThread { act.startActivity(i) }
             } catch (e: Exception) {
-                act.runOnUiThread { Toast.makeText(act, "Download fail: ${e.message}", Toast.LENGTH_LONG).show() }
+                act.runOnUiThread { showError(act, "APK download fail: ${explain(e)}") }
             }
         }.start()
     }
@@ -122,7 +138,8 @@ object Updater {
         val c = URL(url).openConnection() as HttpURLConnection
         c.instanceFollowRedirects = true
         c.connectTimeout = 15000
-        c.readTimeout = 30000
+        c.readTimeout = 60000
+        if (c.responseCode != 200) throw IllegalStateException("HTTP ${c.responseCode}")
         c.inputStream.use { input -> file.outputStream().use { input.copyTo(it) } }
     }
 }

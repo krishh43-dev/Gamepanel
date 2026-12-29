@@ -22,6 +22,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
@@ -64,6 +65,14 @@ class PanelService : Service() {
     private var fpsGraph: GraphView? = null
     private var cpuGraph: GraphView? = null
     private var gpuGraph: GraphView? = null
+    private val seeks = HashMap<String, SeekBar>()
+    private val levelTexts = HashMap<String, TextView>()
+    private val modeButtons = HashMap<String, Button>()
+    private val dragging = HashSet<String>()
+    private val pollRunnable: Runnable = Runnable {
+        refreshState()
+        if (panel != null) ui.postDelayed(pollRunnable, 6000)
+    }
     private val fadeStrip = Runnable { strip?.animate()?.alpha(0f)?.setDuration(300)?.start() }
 
     override fun onCreate() {
@@ -339,6 +348,9 @@ class PanelService : Service() {
         // Scrollable options (same as WebUI)
         val opts = LinearLayout(this)
         opts.orientation = LinearLayout.VERTICAL
+        seeks.clear(); levelTexts.clear(); modeButtons.clear()
+        opts.addView(section("Features: slider = level, button = AUTO/ON/OFF"))
+        for (f in FEATURES) opts.addView(featureBlock(f))
         opts.addView(section("Throttle Core (Game Mode)"))
         opts.addView(row(
             button("🔥 ON") { act("sh $BIN throttle on", "Throttle Core ON") },
@@ -385,6 +397,7 @@ class PanelService : Service() {
         val h = (resources.displayMetrics.heightPixels * 0.82).toInt()
         wm.addView(root, overlayParams(dp(290), h, Gravity.END or Gravity.CENTER_VERTICAL))
         panel = root
+        ui.post(pollRunnable)
     }
 
     // Swipe right (more than 60dp) closes the panel.
@@ -400,6 +413,7 @@ class PanelService : Service() {
     }
 
     private fun closePanel() {
+        ui.removeCallbacks(pollRunnable)
         panel?.let { runCatching { wm.removeView(it) } }
         panel = null
         statusView = null
@@ -409,6 +423,7 @@ class PanelService : Service() {
 
     private fun hideAll() {
         ui.removeCallbacks(fadeStrip)
+        ui.removeCallbacks(pollRunnable)
         panel?.let { runCatching { wm.removeView(it) } }
         panel = null
         statusView = null
@@ -446,7 +461,103 @@ class PanelService : Service() {
     private fun act(cmd: String, label: String) {
         Thread {
             Root.run(cmd)
-            ui.post { Toast.makeText(this, label, Toast.LENGTH_SHORT).show() }
+            ui.post {
+                Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
+                refreshState()
+            }
         }.start()
     }
+
+    private fun featureBlock(f: Feature): LinearLayout {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(0, dp(4), 0, dp(4))
+
+        val top = LinearLayout(this)
+        top.orientation = LinearLayout.HORIZONTAL
+        top.gravity = Gravity.CENTER_VERTICAL
+        val name = text(f.label, 12f, Color.WHITE, true)
+        val lvl = text("-", 11f, BLUE, false)
+        val mode = Button(this).apply {
+            text = "AUTO"
+            tag = "auto"
+            textSize = 10f
+            isAllCaps = false
+            setOnClickListener { cycleMode(f.key, f.label) }
+        }
+        top.addView(name, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(lvl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        top.addView(mode, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val seek = SeekBar(this)
+        seek.max = f.levels.size - 1
+        seek.progress = 0
+        lvl.text = f.levels[0].second
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                if (fromUser) lvl.text = f.levels[p].second
+            }
+            override fun onStartTrackingTouch(sb: SeekBar) { dragging.add(f.key) }
+            override fun onStopTrackingTouch(sb: SeekBar) {
+                dragging.remove(f.key)
+                val (value, shown) = f.levels[sb.progress]
+                act("sh $BIN level ${f.key} $value", "${f.label}: $shown")
+            }
+        })
+
+        box.addView(top)
+        box.addView(seek)
+        seeks[f.key] = seek
+        levelTexts[f.key] = lvl
+        modeButtons[f.key] = mode
+        return box
+    }
+
+    private fun cycleMode(key: String, label: String) {
+        val cur = modeButtons[key]?.tag as? String ?: "auto"
+        val next = when (cur) { "auto" -> "on"; "on" -> "off"; else -> "auto" }
+        act("sh $BIN mode $key $next", "$label mode: ${next.uppercase()}")
+    }
+
+    // Reads current levels/modes from the module (same as WebUI poll). Runs off the main thread.
+    private fun refreshState() {
+        if (panel == null) return
+        Thread {
+            val st = parseKv(Root.run("sh $BIN status"))
+            ui.post { applyState(st) }
+        }.start()
+    }
+
+    private fun applyState(st: Map<String, String>) {
+        for (f in FEATURES) {
+            val seek = seeks[f.key] ?: continue
+            val idx = f.levels.indexOfFirst { it.first == st["level_${f.key}"] }
+            if (f.key !in dragging && idx >= 0) {
+                seek.progress = idx
+                levelTexts[f.key]?.text = f.levels[idx].second
+            }
+            val mode = (st["mode_${f.key}"] ?: "auto").lowercase()
+            modeButtons[f.key]?.apply { text = mode.uppercase(); tag = mode }
+        }
+    }
+
+    private fun parseKv(t: String): Map<String, String> {
+        val m = HashMap<String, String>()
+        for (l in t.lines()) {
+            val i = l.indexOf('=')
+            if (i > 0) m[l.substring(0, i).trim()] = l.substring(i + 1).trim().removeSurrounding("\"")
+        }
+        return m
+    }
 }
+
+// Feature rows: key is the module name, levels are value -> label (same as WebUI LV table).
+private class Feature(val key: String, val label: String, val levels: List<Pair<String, String>>)
+
+private val FEATURES = listOf(
+    Feature("cpu", "⚡ CPU", listOf("saver" to "Saver", "balanced" to "Balanced", "performance" to "Perf", "extreme" to "Extreme")),
+    Feature("gpu", "🎯 GPU", listOf("saver" to "Saver", "balanced" to "Balanced", "performance" to "Perf", "extreme" to "Extreme")),
+    Feature("thermal", "🌡️ Thermal", listOf("light" to "Light", "normal" to "Normal")),
+    Feature("net", "📡 Network", listOf("basic" to "Basic", "balanced" to "Balanced", "full" to "Full")),
+    Feature("touch", "👆 Touch", listOf("balanced" to "Balanced", "smooth" to "Smooth", "fast" to "Fast", "max" to "Max", "ultra" to "Ultra"))
+)
