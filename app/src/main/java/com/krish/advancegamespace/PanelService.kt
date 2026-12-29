@@ -69,9 +69,11 @@ class PanelService : Service() {
     private val levelTexts = HashMap<String, TextView>()
     private val modeButtons = HashMap<String, Button>()
     private val dragging = HashSet<String>()
-    private val pollRunnable: Runnable = Runnable {
-        refreshState()
-        if (panel != null) ui.postDelayed(pollRunnable, 6000)
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            refreshState()
+            if (panel != null) ui.postDelayed(this, 6000)
+        }
     }
     private val fadeStrip = Runnable { strip?.animate()?.alpha(0f)?.setDuration(300)?.start() }
 
