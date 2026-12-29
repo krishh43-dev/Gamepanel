@@ -22,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.abs
+import java.io.File
 
 // Foreground service.
 // - Every 2 s: checks root and the focused app. Game from games.tsv in front -> edge bar appears.
@@ -54,6 +55,7 @@ class PanelService : Service() {
     private var prevGpuBusy = -1L
     private var prevGpuTotal = -1L
     private var lastStatus = ""
+    private val thermal = ThermalGuard()
     private var timestatsOn = false
     private var prevFrames = -1L
     private var prevFramesMs = 0L
@@ -85,6 +87,7 @@ class PanelService : Service() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         loadGames()
+        installGuard()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -136,6 +139,31 @@ class PanelService : Service() {
         else startForeground(1, n)
     }
 
+    private fun guardPath(): String = File(filesDir, "guard.sh").absolutePath
+
+    // Copies the guard helper from the APK so root can run it.
+    private fun installGuard() {
+        try {
+            assets.open("guard.sh").use { i -> File(filesDir, "guard.sh").outputStream().use { i.copyTo(it) } }
+        } catch (e: Exception) { }
+    }
+
+    // Cooling check while a game runs: read temps, step the level, re-apply only when the level changes.
+    private fun guardTick() {
+        val f = Root.run("sh ${guardPath()} read").trim().split(WS)
+        if (f.size < 7) return
+        val bt = f[0].toIntOrNull() ?: return
+        val soc = f[1].toIntOrNull() ?: return
+        val batSoft = f[2].toIntOrNull() ?: return
+        val batHard = f[3].toIntOrNull() ?: return
+        val socSoft = f[4].toIntOrNull() ?: return
+        val socHard = f[5].toIntOrNull() ?: return
+        if (f[6] != "1") return
+        val before = thermal.level
+        val lvl = thermal.update(bt, soc, System.currentTimeMillis() / 1000, batSoft, batHard, socSoft, socHard)
+        if (lvl != before) Root.run("sh ${guardPath()} apply $lvl")
+    }
+
     private fun loadGames() {
         try {
             assets.open("games.tsv").bufferedReader().useLines { lines ->
@@ -170,7 +198,10 @@ class PanelService : Service() {
                         }
                     }
                 }
-                if (gamePkg != null && Monitor.isOn(this)) sampleTick(tick)
+                if (gamePkg != null) {
+                    if (tick % 3 == 0) guardTick()
+                    if (Monitor.isOn(this)) sampleTick(tick)
+                }
                 tick++
             } catch (e: Exception) { }
             try { Thread.sleep(1000) } catch (e: InterruptedException) { break }
@@ -189,6 +220,7 @@ class PanelService : Service() {
             if (fg != gamePkg) {
                 gamePkg = fg
                 lastFps = null
+                thermal.reset()
                 prevCpuTotal = -1; prevCpuIdle = -1; prevGpuBusy = -1; prevGpuTotal = -1
                 ui.post { startSession(fg); showStrip() }
             }
@@ -199,6 +231,7 @@ class PanelService : Service() {
                 misses = 0
                 gamePkg = null
                 lastFps = null
+                if (thermal.level > 0) { thermal.reset(); Root.run("sh ${guardPath()} apply 0") }
                 if (timestatsOn) {
                     Root.run("dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1")
                     timestatsOn = false
