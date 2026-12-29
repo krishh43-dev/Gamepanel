@@ -41,6 +41,11 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
     private var t120: Tile? = null
     private var rawText: TextView? = null
 
+    // Refresh the user picked (90/120). Kept across profile taps, because the module's profile resets refresh to auto.
+    private var chosenHz: String? = null
+    // Profile the user tapped, shown while the module says custom (profile levels + kept refresh).
+    private var profileLabel: String? = null
+
     private var throttleOn = false
     private var dndOn = false
     private var fps120 = false
@@ -78,6 +83,7 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
     // Runs the module command. Shows the module's answer when it refuses, and drops the hold so the UI shows the real value.
     private fun exec(cmd: String, label: String, key: String? = null) {
         if (key != null) hold(key)
+        if (cmd.contains(" level ") || cmd.contains(" mode ") || cmd.contains(" all ")) profileLabel = null
         Thread {
             val out = Root.run(cmd).trim()
             main.post {
@@ -114,7 +120,15 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
     private fun setProfile(v: String) {
         profile?.select(v)
         profileNow?.text = "Current: $v"
-        exec("sh ${Root.BIN} profile $v", "Profile: $v", "profile")
+        profileLabel = v
+        val hz = chosenHz
+        if (hz != null) {
+            // The profile sets refresh to auto, so put the picked refresh back right after it.
+            hold("fps")
+            exec("sh ${Root.BIN} profile $v; sh ${Root.BIN} set fps $hz", "Profile: $v, refresh kept at $hz Hz", "profile")
+        } else {
+            exec("sh ${Root.BIN} profile $v", "Profile: $v", "profile")
+        }
     }
 
     private fun setThrottle(on: Boolean) {
@@ -135,6 +149,7 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
 
     private fun setFps(hz: String) {
         fps120 = hz == "120"
+        chosenHz = hz
         t120?.set(fps120)
         fpsSeg?.select(hz)
         exec("sh ${Root.BIN} set fps $hz", "Refresh $hz Hz", "fps")
@@ -306,14 +321,16 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
         }
         if (!held("fps")) {
             val f = st["fps"]
+            if (f == "90" || f == "120") chosenHz = f
             fps120 = f == "120"
             t120?.set(fps120)
             fpsSeg?.select(if (f == "90" || f == "120") f else null)
         }
         if (!held("profile")) {
             val p = st["profile"]
-            profile?.select(p)
-            profileNow?.text = "Current: ${p ?: "-"}"
+            val shown = if (p == "custom" && profileLabel != null) profileLabel else p
+            profile?.select(shown)
+            profileNow?.text = "Current: ${shown ?: "-"}"
         }
         syncing = false
 

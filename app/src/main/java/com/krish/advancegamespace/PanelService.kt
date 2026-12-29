@@ -202,7 +202,8 @@ class PanelService : Service() {
 
     // Picks the SurfaceFlinger layer that actually presents frames (not a background layer).
     private fun findLayer(pkg: String): String? {
-        val names = Root.run("dumpsys SurfaceFlinger --list | grep '$pkg' | head -n 8")
+        // Only the layer name token: the --list line also has ids like "relativeParentId=..." that --latency rejects.
+        val names = Root.run("dumpsys SurfaceFlinger --list | grep -o '[^ {}]*$pkg[^ {}]*' | sort -u | head -n 8")
             .lines().map { it.trim() }.filter { it.isNotEmpty() && !it.contains('\'') }
         var best: String? = null
         var bestCount = 0
