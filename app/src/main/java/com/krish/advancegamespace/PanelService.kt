@@ -26,6 +26,10 @@ import java.io.File
 import android.app.AppOpsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.os.BatteryManager
 
 // Foreground service.
 // - Every 2 s: checks root and the focused app. Game from games.tsv in front -> edge bar appears.
@@ -51,14 +55,16 @@ class PanelService : Service() {
     private val games = HashSet<String>()
 
     // Worker-thread state
-    private var gamePkg: String? = null
+    @Volatile private var gamePkg: String? = null
     private var lastGameSeenMs = 0L
     private var prevCpuTotal = -1L
     private var prevCpuIdle = -1L
     private var prevGpuBusy = -1L
     private var prevGpuTotal = -1L
     private var lastStatus = ""
-    private val thermal = ThermalGuard()
+    // Battery limits from the module config: 44 C soft, 48 C hard. Checked only when Android reports a temperature change.
+    private val thermal = ThermalGuard(44, 48)
+    @Volatile private var lastBatTemp = -1
     private var timestatsOn = false
     private var prevFrames = -1L
     private var prevFramesMs = 0L
@@ -96,6 +102,25 @@ class PanelService : Service() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         loadGames()
         installGuard()
+        registerReceiver(batteryRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    }
+
+    // Event-driven thermal check: Android sends this only when the battery state changes, so nothing polls.
+    private val batteryRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val t = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
+            if (t < 0) return
+            lastBatTemp = t / 10
+            if (gamePkg == null) return
+            val before = thermal.level
+            val lvl = thermal.onTemp(lastBatTemp)
+            if (lvl != before) applyThermal(lvl)
+        }
+    }
+
+    // Root call only when the level really changes, on its own thread so the UI never waits for su.
+    private fun applyThermal(lvl: Int) {
+        Thread { Root.run("sh ${guardPath()} apply $lvl") }.apply { isDaemon = true; start() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -113,6 +138,7 @@ class PanelService : Service() {
     override fun onDestroy() {
         running = false
         alive = false
+        runCatching { unregisterReceiver(batteryRx) }
         worker?.interrupt()
         endSession()
         hideAll()
@@ -154,23 +180,6 @@ class PanelService : Service() {
         try {
             assets.open("guard.sh").use { i -> File(filesDir, "guard.sh").outputStream().use { i.copyTo(it) } }
         } catch (e: Exception) { }
-    }
-
-    // Cooling check while a game runs: read temps, step the level, re-apply only when the level changes.
-    private fun guardTick() {
-        val f = Root.run("sh ${guardPath()} read").trim().split(WS)
-        if (f.size < 7) return
-        val bt = f[0].toIntOrNull() ?: return
-        val soc = f[1].toIntOrNull() ?: return
-        val batSoft = f[2].toIntOrNull() ?: return
-        val batHard = f[3].toIntOrNull() ?: return
-        val socSoft = f[4].toIntOrNull() ?: return
-        val socHard = f[5].toIntOrNull() ?: return
-        if (f[6] != "1") return
-        val before = thermal.level
-        // Battery temp only: SoC zones read 46-55 C at idle on this phone, so they must not trigger the cap.
-        val lvl = thermal.update(bt, 0, System.currentTimeMillis() / 1000, batSoft, batHard, 999, 999)
-        if (lvl != before) Root.run("sh ${guardPath()} apply $lvl")
     }
 
     private fun loadGames() {
@@ -232,7 +241,6 @@ class PanelService : Service() {
                     }
                 }
                 if (gamePkg != null) {
-                    if (tick % 30 == 0) guardTick()   // every 30 s: each check starts a root process, keep it rare
                     // Thermal and touch start after the 45 s loading window, once per game (same as the module's watcher).
                     if (!lateDone && System.currentTimeMillis() - gameStartMs >= 45_000) { lateDone = true; Root.run("sh ${guardPath()} start late ${thermal.level}") }
                     if (Monitor.isOn(this)) sampleTick(tick)
@@ -296,6 +304,8 @@ class PanelService : Service() {
                 thermal.reset()
                 gameStartMs = System.currentTimeMillis(); lateDone = false
                 boostOn = true; Root.run("sh ${guardPath()} start early 0")
+                // Phone already hot when the game starts: apply the limit now (no waiting for the next temp change).
+                if (lastBatTemp >= 0) thermal.onTemp(lastBatTemp).let { if (it > 0) applyThermal(it) }
                 prevCpuTotal = -1; prevCpuIdle = -1; prevGpuBusy = -1; prevGpuTotal = -1
                 ui.post { startSession(fg); showStrip() }
             }
