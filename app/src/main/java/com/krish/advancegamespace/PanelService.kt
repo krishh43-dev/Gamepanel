@@ -52,7 +52,7 @@ class PanelService : Service() {
 
     // Worker-thread state
     private var gamePkg: String? = null
-    private var misses = 0
+    private var lastGameSeenMs = 0L
     private var prevCpuTotal = -1L
     private var prevCpuIdle = -1L
     private var prevGpuBusy = -1L
@@ -263,7 +263,7 @@ class PanelService : Service() {
     private fun checkFocus(fg: String?) {
         if (fg == null || fg == packageName || fg == IGNORE_PKG) return
         if (fg in games) {
-            misses = 0
+            lastGameSeenMs = System.currentTimeMillis()
             if (fg != gamePkg) {
                 gamePkg = fg
                 lastFps = null
@@ -274,10 +274,9 @@ class PanelService : Service() {
                 ui.post { startSession(fg); showStrip() }
             }
         } else if (gamePkg != null) {
-            // One miss can be a focus flicker, so the game must be gone for 3 checks (~6 s).
-            misses++
-            if (misses >= 3) {
-                misses = 0
+            // Leave the game only after 8 s away (same as the module's exit_delay). Keyboards and pop-ups do not end it.
+            if (System.currentTimeMillis() - lastGameSeenMs >= 8000) {
+                lastGameSeenMs = 0L
                 gamePkg = null
                 lastFps = null
                 if (thermal.level > 0) { thermal.reset(); Root.run("sh ${guardPath()} apply 0") }

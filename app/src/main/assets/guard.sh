@@ -2,6 +2,30 @@
 # Krish Game Space thermal guard helper. Called by the app while a game runs (not by the module's watcher).
 D=/data/adb/monster
 CFG=$D/config
+# GPU clock floor for games: the GPU was dropping to 220-285 MHz under load (jitter).
+# Raises only the minimum clock while a game runs. The original value is saved and restored at game exit.
+GPU_FLOOR_HZ=580000000
+gpu_floor_on(){
+  K=/sys/class/kgsl/kgsl-3d0
+  [ -f $K/min_pwrlevel ] || return 0
+  idx=-1; i=0
+  for f in $(cat $K/gpu_available_frequencies 2>/dev/null); do
+    [ "$f" -ge "$GPU_FLOOR_HZ" ] 2>/dev/null && idx=$i
+    i=$((i+1))
+  done
+  [ $idx -ge 0 ] || return 0
+  cur=$(cat $K/min_pwrlevel 2>/dev/null); cur=${cur:-0}
+  [ -f $S/gpu_floor.app ] || echo "$cur" > $S/gpu_floor.app
+  [ "$cur" -gt "$idx" ] && echo "$idx" > $K/min_pwrlevel
+  return 0
+}
+gpu_floor_off(){
+  K=/sys/class/kgsl/kgsl-3d0
+  [ -f $S/gpu_floor.app ] || return 0
+  cat $S/gpu_floor.app > $K/min_pwrlevel 2>/dev/null
+  rm -f $S/gpu_floor.app
+  return 0
+}
 case "$1" in
   read)
     # Light path: no lib.sh here, so it stays cheap to run every few seconds.
@@ -31,6 +55,7 @@ case "$1" in
       [ "$ac" = "$ak" ] && continue
       on_$af; echo "$ak" > $S/$af.on
     done
+    [ -f $S/gpu.on ] && gpu_floor_on
     ;;
   start)
     # $2 = early (cpu, gpu: at game start) | late (thermal, touch: after the 45 s loading window). $3 = cooling step.
@@ -47,11 +72,13 @@ case "$1" in
       case $af in cpu|gpu|thermal) ak="$alv:$oh:$throttle";; *) ak="$alv";; esac
       on_$af; echo "$ak" > $S/$af.on
     done
+    eval gm_=\$mode_gpu; case "$gm_" in off|manual) ;; *) gpu_floor_on;; esac
     ;;
   stop)
     # Game exit: undo only what the APK (or the module) applied, same order as the module.
     . /data/adb/modules/monster_mode/bin/lib.sh
     load_cfg
+    gpu_floor_off
     for af in cpu gpu thermal touch; do
       [ -f $S/$af.on ] || continue
       off_$af; rm -f $S/$af.on

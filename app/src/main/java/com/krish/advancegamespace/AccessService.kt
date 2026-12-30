@@ -16,6 +16,8 @@ class AccessService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         // Our own windows and the status bar / shade are not "the app in front".
         if (pkg == packageName || pkg == "com.android.systemui") return
+        // Keyboards and permission dialogs pop up over a game; they are not "leaving the game".
+        if (pkg.contains("inputmethod") || pkg.contains("permissioncontroller")) return
         FocusTracker.fg = pkg
     }
 
