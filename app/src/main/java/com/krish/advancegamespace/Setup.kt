@@ -35,30 +35,30 @@ class SetupPanel(private val act: Activity) {
 
     private fun steps(): List<Step> = listOf(
         Step("Root (KernelSU)",
-            "Game Mode root commands ke liye. Pehli baar KernelSU me popup aayega, Allow dabayein.", false,
+            "Needed for root commands in Game Mode. KernelSU shows a popup the first time. Tap Allow.", false,
             { rootOk }, "Allow root") { checkRoot() },
         Step("Display over other apps",
-            "Floating panel aur game bar dikhane ke liye.", false,
+            "Needed to show the floating panel and the game bar.", false,
             { Settings.canDrawOverlays(act) }, "Open permission") {
             open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${act.packageName}")
         },
         Step("Accessibility service",
-            "Game start aur exit turant pakadne ke liye. Screen ka content nahi padhta.", false,
+            "Detects game start and exit instantly. It does not read screen content.", false,
             { accessibilityOn() }, "Open Accessibility") { open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null) },
         Step("Notifications",
-            "Panel chalu hone ka notification dikhane ke liye.", false,
+            "Shows the panel-running notification.", false,
             { notificationsOn() }, "Open notifications") { appNotifications() },
         Step("Module installed",
-            "monster_mode module KernelSU me install hona chahiye.", false,
+            "The monster_mode module must be installed in KernelSU.", false,
             { moduleInstalled }, "Open KernelSU") { openKernelSu() },
         Step("Module DISABLED in KernelSU",
-            "Module installed rahe, lekin KernelSU me DISABLE rahe. Uninstall mat karna, warna APK ke commands fail honge.", false,
+            "Keep the module installed but DISABLED in KernelSU. Do not uninstall it, or the app commands will fail.", false,
             { moduleDisabled }, "Open KernelSU") { openKernelSu() },
         Step("Usage access",
-            "Backup ke liye. Accessibility on ho to zaroori nahi.", true,
+            "Backup only. Not needed when Accessibility is on.", true,
             { usageOn() }, "Open usage access") { open(Settings.ACTION_USAGE_ACCESS_SETTINGS, null) },
         Step("Battery: Unrestricted",
-            "Game ke time app band na ho. Krish Game Space ko Unrestricted karo.", true,
+            "Stops the system from closing the app during games. Set Krish Game Space to Unrestricted.", true,
             { batteryOk() }, "Open battery") { open(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, null) }
     )
 
@@ -84,7 +84,7 @@ class SetupPanel(private val act: Activity) {
         Thread {
             val ok = Root.run("id -u").trim() == "0"
             main.post {
-                if (!ok) Toast.makeText(act, "Root nahi mila. KernelSU me Krish Game Space ko Allow karo.", Toast.LENGTH_LONG).show()
+                if (!ok) Toast.makeText(act, "Root not granted. Allow Krish Game Space in KernelSU.", Toast.LENGTH_LONG).show()
                 refresh()
             }
         }.start()
@@ -101,17 +101,17 @@ class SetupPanel(private val act: Activity) {
         if (reqDone == required.size) {
             top.background = Ui.grad(act, Ui.GREEN, Ui.ACCENT, 18)
             top.addView(Ui.text(act, "All set", 18f, Color.WHITE, true))
-            top.addView(Ui.text(act, "Required steps done. Game khelo, Floating panel ON karke bar dekho.", 12f, Color.WHITE))
+            top.addView(Ui.text(act, "Required steps done. Play a game, then turn on the floating panel to see the bar.", 12f, Color.WHITE))
         } else {
             top.addView(Ui.text(act, "Setup: $reqDone of ${required.size} required done", 16f, Ui.TEXT, true))
-            top.addView(Ui.text(act, "Ek-ek step karo. Jo step done hoga uspar green tick aayega.", 12f, Ui.SUB))
+            top.addView(Ui.text(act, "Do the steps one by one. Each finished step gets a green tick.", 12f, Ui.SUB))
         }
         Ui.stack(view, top, act, 12)
 
         val note = Ui.card(act)
         note.background = Ui.bg(act, Ui.CARD_ALT, 18, Ui.withAlpha(Ui.ORANGE, 0x88))
         note.addView(Ui.text(act, "monster_mode module", 13f, Ui.ORANGE, true))
-        note.addView(Ui.text(act, "KernelSU me module zaroori hai, lekin DISABLE rakhna hai. Module ko uninstall mat karna.", 12f, Ui.TEXT))
+        note.addView(Ui.text(act, "KernelSU needs the module, but it must stay DISABLED. Do not uninstall the module.", 12f, Ui.TEXT))
         Ui.stack(view, note, act, 12)
 
         for ((i, s) in list.withIndex()) {
@@ -154,7 +154,7 @@ class SetupPanel(private val act: Activity) {
             if (uri != null) i.data = Uri.parse(uri)
             act.startActivity(i)
         } catch (e: Exception) {
-            Toast.makeText(act, "Settings screen nahi khuli", Toast.LENGTH_SHORT).show()
+            Toast.makeText(act, "Settings screen could not open", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -162,13 +162,13 @@ class SetupPanel(private val act: Activity) {
         try {
             act.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, act.packageName))
         } catch (e: Exception) {
-            Toast.makeText(act, "Settings screen nahi khuli", Toast.LENGTH_SHORT).show()
+            Toast.makeText(act, "Settings screen could not open", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun openKernelSu() {
         val i = act.packageManager.getLaunchIntentForPackage("me.weishu.kernelsu")
-        if (i == null) Toast.makeText(act, "KernelSU app nahi mili. Module KernelSU me disable karo.", Toast.LENGTH_LONG).show()
+        if (i == null) Toast.makeText(act, "KernelSU app not found. Disable the module in KernelSU.", Toast.LENGTH_LONG).show()
         else act.startActivity(i)
     }
 
