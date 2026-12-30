@@ -193,12 +193,10 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
         exec("sh ${Root.BIN} mode $key $next", "$label: ${next.uppercase()}", "mode_$key")
     }
 
-    // ---------- Performance page ----------
+    // ---------- Pages (the app tabs and the floating panel use these same pieces) ----------
 
-    fun performancePage(): LinearLayout {
-        val page = Ui.column(ctx)
-
-        page.addView(Ui.label(ctx, "Monitor"))
+    // Live monitor: FPS, CPU and GPU graphs with session stats. OFF = no sampling.
+    fun monitorCard(): LinearLayout {
         val mc = Ui.card(ctx)
         val mrow = Ui.row(ctx)
         mrow.addView(Ui.textCol(ctx, "Live monitor", "FPS, CPU and GPU graphs with session stats. OFF = no sampling."),
@@ -215,11 +213,12 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
         syncingMonitor = false
         mrow.addView(msw)
         mc.addView(mrow)
-        Ui.stack(page, mc, ctx)
+        return mc
+    }
 
-        val eng = Ui.text(ctx, "Engine: checking...", 12f, Ui.SUB, true)
-        engineText = eng
-        Ui.stack(page, eng, ctx, 4)
+    // Game profile, Game mode (Throttle Core and refresh), per-feature levels and quick clean.
+    fun tuneSection(): LinearLayout {
+        val page = Ui.column(ctx)
 
         page.addView(Ui.label(ctx, "Game profile"))
         val seg = Segmented(ctx, listOf("battery" to "Battery", "balanced" to "Balanced", "performance" to "Perf", "extreme" to "Extreme")) { v ->
@@ -265,6 +264,50 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
         return page
     }
 
+    // Quick switches for games: Throttle Core, Do not disturb, 120 Hz, and the all-features row.
+    fun gameSection(): LinearLayout {
+        val page = Ui.column(ctx)
+        val tg = Tile(ctx, "Game mode", "Throttle Core", Ui.GREEN) { setThrottle(!throttleOn) }
+        val td = Tile(ctx, "Do not disturb", "Silence alerts", Ui.PURPLE) { setDnd(!dndOn) }
+        val t1 = Tile(ctx, "120 Hz", "Smooth screen", Ui.CYAN) { setFps(if (fps120) "90" else "120") }
+        tGame = tg
+        tDnd = td
+        t120 = t1
+        Ui.grid(ctx, page, listOf(tg, td, t1))
+        Ui.grid(ctx, page, listOf(
+            Tile(ctx, "Auto", "All features", Ui.ACCENT) { exec("sh ${Root.BIN} all auto", "Auto applied") },
+            Tile(ctx, "All boosts", "Max", Ui.ORANGE) { exec("sh ${Root.BIN} all on", "All boosts ON") },
+            Tile(ctx, "Cool down", "All OFF", Ui.PINK) { exec("sh ${Root.BIN} all off", "All boosts OFF") }
+        ))
+        return page
+    }
+
+    // Module state and diagnostics: raw module output and the FPS layer check.
+    fun diagSection(): LinearLayout {
+        val page = Ui.column(ctx)
+        val eng = Ui.text(ctx, "Module watcher: checking...", 12f, Ui.SUB, true)
+        engineText = eng
+        Ui.stack(page, eng, ctx, 4)
+        Ui.grid(ctx, page, listOf(
+            Tile(ctx, "Read status", "Raw module output", Ui.SUB) { showRaw() },
+            Tile(ctx, "FPS check", "Layers + frames", Ui.CYAN) { showFpsCheck() }
+        ))
+        val raw = Ui.text(ctx, "Tap Read status to see what the module reports.", 10f, Ui.SUB)
+        raw.typeface = android.graphics.Typeface.MONOSPACE
+        raw.setTextIsSelectable(true)
+        rawText = raw
+        Ui.stack(page, Ui.card(ctx).apply { addView(raw) }, ctx, 0)
+        return page
+    }
+
+    // Used by the floating panel: monitor, then tune.
+    fun performancePage(): LinearLayout {
+        val page = Ui.column(ctx)
+        Ui.stack(page, monitorCard(), ctx)
+        page.addView(tuneSection())
+        return page
+    }
+
     private fun featureRow(f: Feature): LinearLayout {
         val box = Ui.column(ctx)
         box.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 6))
@@ -307,37 +350,11 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
         return box
     }
 
-    // ---------- Tools page ----------
-
+    // Used by the floating panel: quick switches, then diagnostics.
     fun toolsPage(): LinearLayout {
         val page = Ui.column(ctx)
-        val tg = Tile(ctx, "Game mode", "Throttle Core", Ui.GREEN) { setThrottle(!throttleOn) }
-        val td = Tile(ctx, "Do not disturb", "Silence alerts", Ui.PURPLE) { setDnd(!dndOn) }
-        val t1 = Tile(ctx, "120 Hz", "Smooth screen", Ui.CYAN) { setFps(if (fps120) "90" else "120") }
-        tGame = tg
-        tDnd = td
-        t120 = t1
-        Ui.grid(ctx, page, listOf(tg, td, t1))
-        Ui.grid(ctx, page, listOf(
-            Tile(ctx, "Auto", "All features", Ui.ACCENT) { exec("sh ${Root.BIN} all auto", "Auto applied") },
-            Tile(ctx, "All boosts", "Max", Ui.ORANGE) { exec("sh ${Root.BIN} all on", "All boosts ON") },
-            Tile(ctx, "Cool down", "All OFF", Ui.PINK) { exec("sh ${Root.BIN} all off", "All boosts OFF") }
-        ))
-        Ui.grid(ctx, page, listOf(
-            Tile(ctx, "Read status", "Raw module output", Ui.SUB) { showRaw() },
-            Tile(ctx, "Start engine", "Game detection", Ui.GREEN) {
-                exec("if ! sh ${Root.BIN} stats | grep -q daemon=1; then nohup sh -c \"while :; do sh ${Root.MODULE}/bin/watcher.sh; sleep 3; done\" >/dev/null 2>&1 & fi; sleep 3; sh ${Root.BIN} stats | grep -m1 daemon=",
-                    "Engine started", "engine", "daemon=1")
-            }
-        ))
-        Ui.grid(ctx, page, listOf(
-            Tile(ctx, "FPS check", "Layers + frames", Ui.CYAN) { showFpsCheck() }
-        ))
-        val raw = Ui.text(ctx, "Tap Read status to see what the module reports.", 10f, Ui.SUB)
-        raw.typeface = android.graphics.Typeface.MONOSPACE
-        raw.setTextIsSelectable(true)
-        rawText = raw
-        Ui.stack(page, Ui.card(ctx).apply { addView(raw) }, ctx, 0)
+        page.addView(gameSection())
+        page.addView(diagSection())
         return page
     }
 
@@ -375,9 +392,9 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
 
         val d = st["daemon"]
         engineText?.text = when (d) {
-            "1" -> "Engine: running (game detection on)"
-            "0" -> "Engine: not running. Reboot the phone."
-            else -> "Engine: unknown"
+            "1" -> "Module watcher: running"
+            "0" -> "Module watcher: off. The app detects games itself."
+            else -> "Module watcher: unknown"
         }
 
         for (f in FEATURES) {

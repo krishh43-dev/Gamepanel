@@ -18,18 +18,22 @@ import java.util.Locale
 
 class MainActivity : Activity() {
     private var controls: Controls? = null
+    private var setup: SetupPanel? = null
     private var panelSwitch: Switch? = null
     private var panelHint: TextView? = null
     private var sessionBox: LinearLayout? = null
     private var syncingPanel = false
+    private val pages = ArrayList<LinearLayout>()
+    private var content: LinearLayout? = null
+    private var scroll: ScrollView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val c = Controls(this)
         controls = c
 
-        val col = Ui.column(this)
-        col.setPadding(Ui.dp(this, 16), Ui.dp(this, 20), Ui.dp(this, 16), Ui.dp(this, 28))
+        val root = Ui.column(this)
+        root.setPadding(Ui.dp(this, 16), Ui.dp(this, 20), Ui.dp(this, 16), 0)
 
         // Hero header
         val hero = Ui.column(this)
@@ -37,9 +41,40 @@ class MainActivity : Activity() {
         hero.setPadding(Ui.dp(this, 18), Ui.dp(this, 18), Ui.dp(this, 18), Ui.dp(this, 18))
         hero.addView(Ui.text(this, "Krish Game Space", 24f, Color.WHITE, true))
         hero.addView(Ui.text(this, "Krish Advance Game Mode  •  v${BuildConfig.VERSION_NAME}", 12f, 0xDDFFFFFF.toInt()))
-        Ui.stack(col, hero, this, 4)
+        Ui.stack(root, hero, this, 12)
 
-        // Floating panel switch
+        // Four sections: Setup, Game, Tune, More
+        val sp = SetupPanel(this)
+        setup = sp
+        pages.add(sp.view)
+        pages.add(gamePage(c))
+        pages.add(c.tuneSection())
+        pages.add(morePage(c))
+        val tabs = Tabs(this, listOf("Setup", "Game", "Tune", "More")) { i -> showPage(i) }
+        Ui.stack(root, tabs.view, this, 6)
+
+        val box = Ui.column(this)
+        box.setPadding(0, 0, 0, Ui.dp(this, 28))
+        content = box
+        val sv = ScrollView(this)
+        sv.addView(box)
+        scroll = sv
+        root.addView(sv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(root)
+        showPage(0)
+    }
+
+    private fun showPage(i: Int) {
+        val box = content ?: return
+        box.removeAllViews()
+        box.addView(pages[i], LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        scroll?.scrollTo(0, 0)
+    }
+
+    // Game: floating panel, quick switches, live monitor, session log, games.
+    private fun gamePage(c: Controls): LinearLayout {
+        val col = Ui.column(this)
+
         col.addView(Ui.label(this, "Floating panel"))
         val pcard = Ui.card(this)
         val prow = Ui.row(this)
@@ -62,13 +97,12 @@ class MainActivity : Activity() {
         pcard.addView(tip)
         Ui.stack(col, pcard, this)
 
-        // Performance and tools (same controls as the panel)
-        col.addView(Ui.label(this, "Performance"))
-        Ui.stack(col, c.performancePage(), this, 0)
-        col.addView(Ui.label(this, "Tools"))
-        Ui.stack(col, c.toolsPage(), this, 0)
+        col.addView(Ui.label(this, "Quick switches"))
+        Ui.stack(col, c.gameSection(), this, 0)
 
-        // Session log
+        col.addView(Ui.label(this, "Live monitor"))
+        Ui.stack(col, c.monitorCard(), this)
+
         col.addView(Ui.label(this, "Session log"))
         val lcard = Ui.card(this)
         lcard.addView(Ui.text(this, "Min, average and max FPS, CPU and GPU for each game session. Needs Live monitor ON.", 12f, Ui.SUB))
@@ -82,7 +116,6 @@ class MainActivity : Activity() {
         }, this, 0)
         Ui.stack(col, lcard, this)
 
-        // Games
         col.addView(Ui.label(this, "Games"))
         val gcard = Ui.card(this)
         gcard.addView(Ui.text(this, "Pick a game from the list and launch it.", 12f, Ui.SUB))
@@ -90,15 +123,22 @@ class MainActivity : Activity() {
             startActivity(Intent(this, GamesActivity::class.java))
         }, this, 0)
         Ui.stack(col, gcard, this)
+        return col
+    }
 
-        // Update
+    // More: engine and diagnostics, update check, full WebUI.
+    private fun morePage(c: Controls): LinearLayout {
+        val col = Ui.column(this)
+
+        col.addView(Ui.label(this, "Engine and diagnostics"))
+        Ui.stack(col, c.diagSection(), this, 0)
+
         col.addView(Ui.label(this, "Update"))
         val ucard = Ui.card(this)
         ucard.addView(Ui.text(this, "Check GitHub releases for a new app or module version. Both download from here.", 12f, Ui.SUB))
         Ui.stack(ucard, Ui.button(this, "Check for update") { Updater.check(this) }, this, 0)
         Ui.stack(col, ucard, this)
 
-        // Advanced
         col.addView(Ui.label(this, "Advanced"))
         val acard = Ui.card(this)
         acard.addView(Ui.text(this, "Full module WebUI with all settings and diagnostics.", 12f, Ui.SUB))
@@ -106,17 +146,13 @@ class MainActivity : Activity() {
             startActivity(Intent(this, WebUiActivity::class.java))
         }, this, 0)
         Ui.stack(col, acard, this)
-
-        val scroll = ScrollView(this)
-        scroll.addView(col)
-        setContentView(scroll)
-
-        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        return col
     }
 
     override fun onResume() {
         super.onResume()
         controls?.start()
+        setup?.refresh()
         syncPanel()
         renderSessions()
     }
