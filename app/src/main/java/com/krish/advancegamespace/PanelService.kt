@@ -272,17 +272,17 @@ class PanelService : Service() {
         return lastUsageFg
     }
 
-    // Finds the running game the way the module watcher does: pidof each game package, then read its oom_score_adj.
-    // 0 = top app (a game starts only then). While a game runs, 100-199 (overlay, Game Space bar) still counts as playing.
+    // Called only while Game Space is in front. Finds the game by its process: pidof, then oom_score_adj.
+    // Under Game Space a playing game shows oom 100-199 (visible, not top), so 0-199 counts.
+    // Cached background games (900 and up) do not, so a closed game is not picked up.
     private fun gameByOom(): String? {
         val list = games.joinToString(" ")
         val out = Root.run("for p in $list; do for pid in \$(pidof \$p); do o=\$(cat /proc/\$pid/oom_score_adj 2>/dev/null); [ -n \"\$o\" ] && echo \"\$p \$o\"; done; done")
-        val inGame = gamePkg != null
         for (line in out.lineSequence()) {
             val f = line.trim().split(WS)
             if (f.size < 2) continue
             val oom = f[1].toIntOrNull() ?: continue
-            if (f[0] in games && (oom == 0 || (inGame && oom < 200))) return f[0]
+            if (f[0] in games && oom < 200) return f[0]
         }
         return null
     }
