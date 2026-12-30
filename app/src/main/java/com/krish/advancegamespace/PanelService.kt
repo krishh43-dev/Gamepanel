@@ -165,7 +165,8 @@ class PanelService : Service() {
         val socHard = f[5].toIntOrNull() ?: return
         if (f[6] != "1") return
         val before = thermal.level
-        val lvl = thermal.update(bt, soc, System.currentTimeMillis() / 1000, batSoft, batHard, socSoft, socHard)
+        // Battery temp only: SoC zones read 46-55 C at idle on this phone, so they must not trigger the cap.
+        val lvl = thermal.update(bt, 0, System.currentTimeMillis() / 1000, batSoft, batHard, 999, 999)
         if (lvl != before) Root.run("sh ${guardPath()} apply $lvl")
     }
 
@@ -480,7 +481,7 @@ class PanelService : Service() {
         val stats = Ui.row(this)
         val sFps = Stat(this, "FPS", Ui.GREEN, 165f)
         val sCpu = Stat(this, "CPU", Ui.ACCENT, 100f)
-        val sGpu = Stat(this, "GPU", Ui.ORANGE, 100f)
+        val sGpu = Stat(this, "GPU", Ui.ORANGE, 100f, autoMin = 20f)
         sFps.load(histFps.toList()); sCpu.load(histCpu.toList()); sGpu.load(histGpu.toList())
         statFps = sFps; statCpu = sCpu; statGpu = sGpu
         for (s in listOf(sFps, sCpu, sGpu)) {

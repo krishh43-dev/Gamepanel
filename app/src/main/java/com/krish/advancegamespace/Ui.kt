@@ -215,10 +215,10 @@ class Tabs(c: Context, names: List<String>, private val onSelect: (Int) -> Unit)
 }
 
 // Live stat card: label, big value and a mini graph in the stat's color.
-class Stat(c: Context, label: String, private val color: Int, max: Float) {
+class Stat(c: Context, label: String, private val color: Int, max: Float, autoMin: Float = 0f) {
     val view: LinearLayout = Ui.column(c)
     private val value: TextView = Ui.text(c, "-", 22f, color, true)
-    private val graph: GraphView = GraphView(c, color, max)
+    private val graph: GraphView = GraphView(c, color, max, autoMin)
 
     init {
         view.background = Ui.grad(c, Ui.CARD_ALT, Ui.dim(color, 0.45f), 16, Ui.withAlpha(color, 0x77))

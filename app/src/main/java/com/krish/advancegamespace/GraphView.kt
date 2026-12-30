@@ -7,8 +7,10 @@ import android.graphics.Path
 import android.view.View
 
 // Thin live graph: filled area + line. push() adds a sample (newest on the right); load() restores history.
-class GraphView(ctx: Context, private val lineColor: Int, private val maxV: Float) : View(ctx) {
+// autoMin > 0: the scale grows from autoMin up to the highest value shown, so small values stay visible.
+class GraphView(ctx: Context, private val lineColor: Int, private val maxV: Float, private val autoMin: Float = 0f) : View(ctx) {
     private val values = ArrayDeque<Float>()
+    private fun scale(): Float = if (autoMin > 0f) maxOf(autoMin, values.maxOrNull() ?: autoMin) else maxV
     private val maxPoints = 60
     private val path = Path()
     private val fillPath = Path()
@@ -49,9 +51,10 @@ class GraphView(ctx: Context, private val lineColor: Int, private val maxV: Floa
         val n = values.size
         val xs = FloatArray(n)
         val ys = FloatArray(n)
+        val sc = scale()
         values.forEachIndexed { i, v ->
             xs[i] = if (n == 1) w else w * (i + 1) / maxPoints.toFloat()
-            ys[i] = h - (v / maxV) * (h - 2f) - 1f
+            ys[i] = h - (v / sc) * (h - 2f) - 1f
         }
         // Draw from the right edge so the newest sample sits at the right.
         val offset = w - xs[n - 1]
