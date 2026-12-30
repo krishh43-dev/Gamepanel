@@ -32,20 +32,29 @@ case "$1" in
       on_$af; echo "$ak" > $S/$af.on
     done
     ;;
-  touch)
-    # $2 = on | off. The module's touch.on file is the user's feature switch and is never touched here.
-    # touch.app marks that the APK applied touch tuning for the current game.
+  start)
+    # $2 = early (cpu, gpu: at game start) | late (thermal, touch: after the 45 s loading window). $3 = cooling step.
+    # Same rules as watcher.sh apply(): mode_<feature> off or manual = skip; state file = feature applied.
     . /data/adb/modules/monster_mode/bin/lib.sh
     load_cfg
-    case "$2" in
-      on)
-        [ -f $S/touch.on ] || exit 0
-        [ -f $S/touch.app ] && exit 0
-        on_touch; echo 1 > $S/touch.app
-        ;;
-      off)
-        [ -f $S/touch.app ] && { off_touch; rm -f $S/touch.app; }
-        ;;
-    esac
+    oh=$3; quick=""
+    case "$2" in early) fl="cpu gpu";; *) fl="thermal touch";; esac
+    for af in $fl; do
+      eval am_=\$mode_$af
+      case "$am_" in off|manual) continue;; esac
+      [ -f $S/$af.on ] && continue
+      eval alv=\$level_$af
+      case $af in cpu|gpu|thermal) ak="$alv:$oh:$throttle";; *) ak="$alv";; esac
+      on_$af; echo "$ak" > $S/$af.on
+    done
+    ;;
+  stop)
+    # Game exit: undo only what the APK (or the module) applied, same order as the module.
+    . /data/adb/modules/monster_mode/bin/lib.sh
+    load_cfg
+    for af in cpu gpu thermal touch; do
+      [ -f $S/$af.on ] || continue
+      off_$af; rm -f $S/$af.on
+    done
     ;;
 esac

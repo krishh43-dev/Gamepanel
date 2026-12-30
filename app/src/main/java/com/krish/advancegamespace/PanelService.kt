@@ -65,7 +65,8 @@ class PanelService : Service() {
     private var lastFps: Int? = null
     @Volatile private var measureReq = false
     private var gameStartMs = 0L
-    private var touchOn = false
+    private var lateDone = false
+    private var boostOn = false
     private var lastUsageFg: String? = null
     private val FPS_EVERY = 5
     private val TOTAL_FRAMES = Regex("totalFrames\\s*=\\s*(\\d+)")
@@ -217,8 +218,8 @@ class PanelService : Service() {
                 }
                 if (gamePkg != null) {
                     if (tick % 5 == 0) guardTick()
-                    // Touch tuning after the 45 s loading window, once per game (the module's watcher did this before).
-                    if (!touchOn && System.currentTimeMillis() - gameStartMs >= 45_000) { touchOn = true; Root.run("sh ${guardPath()} touch on") }
+                    // Thermal and touch start after the 45 s loading window, once per game (same as the module's watcher).
+                    if (!lateDone && System.currentTimeMillis() - gameStartMs >= 45_000) { lateDone = true; Root.run("sh ${guardPath()} start late ${thermal.level}") }
                     if (Monitor.isOn(this)) sampleTick(tick)
                     if (measureReq) { measureReq = false; measureFps() }
                 }
@@ -261,7 +262,8 @@ class PanelService : Service() {
                 gamePkg = fg
                 lastFps = null
                 thermal.reset()
-                gameStartMs = System.currentTimeMillis(); touchOn = false
+                gameStartMs = System.currentTimeMillis(); lateDone = false
+                boostOn = true; Root.run("sh ${guardPath()} start early 0")
                 prevCpuTotal = -1; prevCpuIdle = -1; prevGpuBusy = -1; prevGpuTotal = -1
                 ui.post { startSession(fg); showStrip() }
             }
@@ -273,7 +275,7 @@ class PanelService : Service() {
                 gamePkg = null
                 lastFps = null
                 if (thermal.level > 0) { thermal.reset(); Root.run("sh ${guardPath()} apply 0") }
-                if (touchOn) { touchOn = false; Root.run("sh ${guardPath()} touch off") }
+                if (boostOn) { boostOn = false; Root.run("sh ${guardPath()} stop") }
                 if (timestatsOn) {
                     Root.run("dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1")
                     timestatsOn = false
