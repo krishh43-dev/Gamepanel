@@ -196,9 +196,15 @@ class PanelService : Service() {
             try {
                 if (FocusTracker.connected) {
                     // Accessibility reports the focused app as an event: no polling, no usage query, no root call.
-                    FocusTracker.fg?.let { fg ->
+                    FocusTracker.fg?.let { fg0 ->
+                        // ColorOS Game Space (com.oplus.games) can own the focus while a game runs under it.
+                        // Then ask the window manager (root, every 3 s, only while no game is active) for the real app.
+                        var fg = fg0
+                        if (fg0 == "com.oplus.games" && gamePkg == null && tick % 3 == 0) {
+                            focusedPackage()?.let { real -> if (real in games) fg = real }
+                        }
                         checkFocus(fg)
-                        status(if (gamePkg != null) "Game running: $gamePkg" else "Waiting for a game (now: $fg)")
+                        status(if (gamePkg != null) "Game running: $gamePkg" else "Waiting for a game (now: $fg0)")
                     }
                 } else if (hasUsageAccess()) {
                     if (tick % 2 == 0) {
