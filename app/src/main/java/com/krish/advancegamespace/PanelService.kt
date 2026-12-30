@@ -199,9 +199,12 @@ class PanelService : Service() {
                     FocusTracker.fg?.let { fg0 ->
                         // ColorOS Game Space (com.oplus.games) can own the focus while a game runs under it.
                         // Then ask the window manager (root, every 3 s, only while no game is active) for the real app.
+                        // Same method as the module watcher: the game process with oom_score_adj 0 (top app)
+                        // is the game. Checked every 3 s while no game runs, every 10 s during a game (fewer root calls).
                         var fg = fg0
-                        if (fg0 == "com.oplus.games" && gamePkg == null && tick % 3 == 0) {
-                            focusedPackage()?.let { real -> if (real in games) fg = real }
+                        val every = if (gamePkg == null) 3 else 10
+                        if (fg0 == "com.oplus.games" && tick % every == 0) {
+                            gameByOom()?.let { fg = it }
                         }
                         checkFocus(fg)
                         status(if (gamePkg != null) "Game running: $gamePkg" else "Waiting for a game (now: $fg0)")
@@ -259,6 +262,21 @@ class PanelService : Service() {
         }
         if (last != null) lastUsageFg = last
         return lastUsageFg
+    }
+
+    // Finds the running game the way the module watcher does: pidof each game package, then read its oom_score_adj.
+    // 0 = top app (a game starts only then). While a game runs, 100-199 (overlay, Game Space bar) still counts as playing.
+    private fun gameByOom(): String? {
+        val list = games.joinToString(" ")
+        val out = Root.run("for p in $list; do for pid in \$(pidof \$p); do o=\$(cat /proc/\$pid/oom_score_adj 2>/dev/null); [ -n \"\$o\" ] && echo \"\$p \$o\"; done; done")
+        val inGame = gamePkg != null
+        for (line in out.lineSequence()) {
+            val f = line.trim().split(WS)
+            if (f.size < 2) continue
+            val oom = f[1].toIntOrNull() ?: continue
+            if (f[0] in games && (oom == 0 || (inGame && oom < 200))) return f[0]
+        }
+        return null
     }
 
     private fun focusedPackage(): String? {
