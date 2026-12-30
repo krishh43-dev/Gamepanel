@@ -199,11 +199,11 @@ class PanelService : Service() {
                     FocusTracker.fg?.let { fg0 ->
                         // ColorOS Game Space (com.oplus.games) can own the focus while a game runs under it.
                         // Then ask the window manager (root, every 3 s, only while no game is active) for the real app.
-                        // Same method as the module watcher: the game process with oom_score_adj 0 (top app)
-                        // is the game. Checked every 3 s while no game runs, every 10 s during a game (fewer root calls).
+                        // Same method as the module watcher: the game process with oom_score_adj 0 (top app) starts a game.
+                        // Only while no game runs and Game Space is in front (every 6 s, like the module's idle check).
+                        // During a game there is no polling: leaving the game shows up as a focus change.
                         var fg = fg0
-                        val every = if (gamePkg == null) 3 else 10
-                        if (fg0 == "com.oplus.games" && tick % every == 0) {
+                        if (fg0 == "com.oplus.games" && gamePkg == null && tick % 6 == 0) {
                             gameByOom()?.let { fg = it }
                         }
                         checkFocus(fg)
@@ -286,6 +286,8 @@ class PanelService : Service() {
 
     private fun checkFocus(fg: String?) {
         if (fg == null || fg == packageName || fg == IGNORE_PKG) return
+        // Game Space (com.oplus.games) in front while a game runs = the game is still running under it. Keeps the session alive without polling.
+        if (fg == "com.oplus.games" && gamePkg != null) { lastGameSeenMs = System.currentTimeMillis(); return }
         if (fg in games) {
             lastGameSeenMs = System.currentTimeMillis()
             if (fg != gamePkg) {
