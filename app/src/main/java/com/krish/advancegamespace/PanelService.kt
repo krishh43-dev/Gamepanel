@@ -223,7 +223,7 @@ class PanelService : Service() {
                     }
                 }
                 if (gamePkg != null) {
-                    if (tick % 5 == 0) guardTick()
+                    if (tick % 30 == 0) guardTick()   // every 30 s: each check starts a root process, keep it rare
                     // Thermal and touch start after the 45 s loading window, once per game (same as the module's watcher).
                     if (!lateDone && System.currentTimeMillis() - gameStartMs >= 45_000) { lateDone = true; Root.run("sh ${guardPath()} start late ${thermal.level}") }
                     if (Monitor.isOn(this)) sampleTick(tick)
