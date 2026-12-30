@@ -194,7 +194,13 @@ class PanelService : Service() {
         var tick = 0
         while (running) {
             try {
-                if (hasUsageAccess()) {
+                if (FocusTracker.connected) {
+                    // Accessibility reports the focused app as an event: no polling, no usage query, no root call.
+                    FocusTracker.fg?.let { fg ->
+                        checkFocus(fg)
+                        status(if (gamePkg != null) "Game running: $gamePkg" else "Waiting for a game (now: $fg)")
+                    }
+                } else if (hasUsageAccess()) {
                     if (tick % 2 == 0) {
                         val fg = focusedFromUsage()
                         if (fg != null) {

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="access_desc">Detects when a game opens or closes so Krish Game Space can apply and undo its tuning. It does not read screen content and does not type anything.</string>
+</resources>
