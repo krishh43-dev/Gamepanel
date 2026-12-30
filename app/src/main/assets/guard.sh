@@ -4,7 +4,7 @@ D=/data/adb/monster
 CFG=$D/config
 # GPU clock floor for games: the GPU was dropping to 220-285 MHz under load (jitter).
 # Raises only the minimum clock while a game runs. The original value is saved and restored at game exit.
-GPU_FLOOR_HZ=580000000
+GPU_FLOOR_HZ=900000000
 gpu_floor_on(){
   K=/sys/class/kgsl/kgsl-3d0
   [ -f $K/min_pwrlevel ] || return 0
@@ -63,6 +63,12 @@ case "$1" in
     . /data/adb/modules/monster_mode/bin/lib.sh
     load_cfg
     oh=$3; quick=""
+    if [ "$2" = early ]; then
+      # One controller only: stop the old module watcher if it is still running (it fights these settings),
+      # and make sure SurfaceFlinger timestats is off (it costs frame time).
+      ps -A 2>/dev/null | grep "[w]atcher" | while read a pid rest; do kill "$pid" 2>/dev/null; done
+      dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
+    fi
     case "$2" in early) fl="cpu gpu";; *) fl="thermal touch";; esac
     for af in $fl; do
       eval am_=\$mode_$af
