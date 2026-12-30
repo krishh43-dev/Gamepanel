@@ -32,4 +32,20 @@ case "$1" in
       on_$af; echo "$ak" > $S/$af.on
     done
     ;;
+  touch)
+    # $2 = on | off. The module's touch.on file is the user's feature switch and is never touched here.
+    # touch.app marks that the APK applied touch tuning for the current game.
+    . /data/adb/modules/monster_mode/bin/lib.sh
+    load_cfg
+    case "$2" in
+      on)
+        [ -f $S/touch.on ] || exit 0
+        [ -f $S/touch.app ] && exit 0
+        on_touch; echo 1 > $S/touch.app
+        ;;
+      off)
+        [ -f $S/touch.app ] && { off_touch; rm -f $S/touch.app; }
+        ;;
+    esac
+    ;;
 esac

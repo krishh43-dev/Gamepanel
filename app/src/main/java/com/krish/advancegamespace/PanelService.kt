@@ -64,6 +64,8 @@ class PanelService : Service() {
     private var prevFramesMs = 0L
     private var lastFps: Int? = null
     @Volatile private var measureReq = false
+    private var gameStartMs = 0L
+    private var touchOn = false
     private var lastUsageFg: String? = null
     private val FPS_EVERY = 5
     private val TOTAL_FRAMES = Regex("totalFrames\\s*=\\s*(\\d+)")
@@ -215,6 +217,8 @@ class PanelService : Service() {
                 }
                 if (gamePkg != null) {
                     if (tick % 5 == 0) guardTick()
+                    // Touch tuning after the 45 s loading window, once per game (the module's watcher did this before).
+                    if (!touchOn && System.currentTimeMillis() - gameStartMs >= 45_000) { touchOn = true; Root.run("sh ${guardPath()} touch on") }
                     if (Monitor.isOn(this)) sampleTick(tick)
                     if (measureReq) { measureReq = false; measureFps() }
                 }
@@ -257,6 +261,7 @@ class PanelService : Service() {
                 gamePkg = fg
                 lastFps = null
                 thermal.reset()
+                gameStartMs = System.currentTimeMillis(); touchOn = false
                 prevCpuTotal = -1; prevCpuIdle = -1; prevGpuBusy = -1; prevGpuTotal = -1
                 ui.post { startSession(fg); showStrip() }
             }
@@ -268,6 +273,7 @@ class PanelService : Service() {
                 gamePkg = null
                 lastFps = null
                 if (thermal.level > 0) { thermal.reset(); Root.run("sh ${guardPath()} apply 0") }
+                if (touchOn) { touchOn = false; Root.run("sh ${guardPath()} touch off") }
                 if (timestatsOn) {
                     Root.run("dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1")
                     timestatsOn = false
@@ -279,7 +285,7 @@ class PanelService : Service() {
 
     // Once a second while monitoring: CPU and GPU only. Live FPS is off, because its frame dump stalls the game.
     private fun sampleTick(tick: Int) {
-        val (cpu, gpu) = sampleCpuGpu()
+        val (cpu, gpu) = sampleCpuGpu(tick)
         ui.post { onSample(null, cpu, gpu) }
     }
 
@@ -316,12 +322,21 @@ class PanelService : Service() {
     }
 
     // CPU and GPU from cheap sysfs and proc reads.
-    private fun sampleCpuGpu(): Pair<Int?, Int?> {
-        val out = Root.run(
-            "head -n 1 /proc/stat; echo ---; cat $G/gpu_busy_percentage 2>/dev/null; echo ---; cat $G/gpubusy 2>/dev/null"
-        )
-        val p = out.split("---")
-        return Pair(parseCpu(p.getOrNull(0).orEmpty()), parseGpu(p.getOrNull(1).orEmpty(), p.getOrNull(2).orEmpty()))
+    private fun readFile(path: String): String? = try { File(path).readText() } catch (e: Exception) { null }
+
+    // CPU from /proc/stat and GPU from sysfs, read directly (no root process each second).
+    // Only if the GPU files are not readable by the app, root reads them every 5 s.
+    private fun sampleCpuGpu(tick: Int): Pair<Int?, Int?> {
+        val cpu = parseCpu(readFile("/proc/stat")?.lineSequence()?.firstOrNull().orEmpty())
+        var pct = readFile("$G/gpu_busy_percentage").orEmpty()
+        var raw = readFile("$G/gpubusy").orEmpty()
+        if (pct.isBlank() && raw.isBlank()) {
+            if (tick % 5 != 0) return Pair(cpu, null)
+            val p = Root.run("cat $G/gpu_busy_percentage 2>/dev/null; echo ---; cat $G/gpubusy 2>/dev/null").split("---")
+            pct = p.getOrNull(0).orEmpty()
+            raw = p.getOrNull(1).orEmpty()
+        }
+        return Pair(cpu, parseGpu(pct, raw))
     }
 
     // /proc/stat: cpu user nice system idle iowait irq softirq ...

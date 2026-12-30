@@ -60,7 +60,7 @@ class Controls(private val ctx: Context, private val onMonitorChange: (Boolean) 
         override fun run() {
             if (!polling) return
             refresh()
-            main.postDelayed(this, 6000)
+            main.postDelayed(this, 15000)
         }
     }
 
