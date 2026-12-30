@@ -23,6 +23,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.abs
 import java.io.File
+import android.app.AppOpsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 
 // Foreground service.
 // - Every 2 s: checks root and the focused app. Game from games.tsv in front -> edge bar appears.
@@ -60,6 +63,8 @@ class PanelService : Service() {
     private var prevFrames = -1L
     private var prevFramesMs = 0L
     private var lastFps: Int? = null
+    @Volatile private var measureReq = false
+    private var lastUsageFg: String? = null
     private val FPS_EVERY = 5
     private val TOTAL_FRAMES = Regex("totalFrames\\s*=\\s*(\\d+)")
 
@@ -185,7 +190,16 @@ class PanelService : Service() {
         var tick = 0
         while (running) {
             try {
-                if (tick % 2 == 0) {
+                if (hasUsageAccess()) {
+                    if (tick % 2 == 0) {
+                        val fg = focusedFromUsage()
+                        if (fg != null) {
+                            checkFocus(fg)
+                            status(if (gamePkg != null) "Game running: $gamePkg" else "Waiting for a game (now: $fg)")
+                        }
+                    }
+                } else if (tick % 6 == 0) {
+                    // Fallback without Usage access: dumpsys window is heavier, so it runs only every 6 s.
                     if (Root.run("id -u").trim() != "0") {
                         status("Root not granted. Allow Krish Game Space in KernelSU or Magisk")
                     } else {
@@ -194,18 +208,39 @@ class PanelService : Service() {
                             status("Root OK, but could not read the focused app")
                         } else {
                             checkFocus(fg)
-                            status(if (gamePkg != null) "Game running: $gamePkg" else "Waiting for a game (now: $fg)")
+                            status((if (gamePkg != null) "Game running: $gamePkg" else "Waiting for a game (now: $fg)") + " · give Usage access to save battery")
                         }
                     }
                 }
                 if (gamePkg != null) {
-                    if (tick % 3 == 0) guardTick()
+                    if (tick % 5 == 0) guardTick()
                     if (Monitor.isOn(this)) sampleTick(tick)
+                    if (measureReq) { measureReq = false; measureFps() }
                 }
                 tick++
             } catch (e: Exception) { }
             try { Thread.sleep(1000) } catch (e: InterruptedException) { break }
         }
+    }
+
+    private fun hasUsageAccess(): Boolean {
+        val ops = getSystemService(AppOpsManager::class.java) ?: return false
+        return ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
+    }
+
+    // Last app that came to the front, from usage events (in-process, no shell process).
+    private fun focusedFromUsage(): String? {
+        val usm = getSystemService(UsageStatsManager::class.java) ?: return lastUsageFg
+        val now = System.currentTimeMillis()
+        val ev = usm.queryEvents(now - 10_000L, now)
+        val e = UsageEvents.Event()
+        var last: String? = null
+        while (ev.hasNextEvent()) {
+            ev.getNextEvent(e)
+            if (e.eventType == UsageEvents.Event.ACTIVITY_RESUMED) last = e.packageName
+        }
+        if (last != null) lastUsageFg = last
+        return lastUsageFg
     }
 
     private fun focusedPackage(): String? {
@@ -241,29 +276,36 @@ class PanelService : Service() {
         }
     }
 
-    // Once a second while monitoring. FPS is read from SurfaceFlinger's frame counter every FPS_EVERY seconds:
-    // the dump is heavy, so reading it every second made the game stutter.
+    // Once a second while monitoring: CPU and GPU only. Live FPS is off, because its frame dump stalls the game.
     private fun sampleTick(tick: Int) {
-        if (!timestatsOn) {
-            Root.run("dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1")
-            timestatsOn = true
-            prevFrames = -1L
-        }
         val (cpu, gpu) = sampleCpuGpu()
-        var fresh: Int? = null
-        if (tick % FPS_EVERY == 0) {
-            val now = SystemClock.elapsedRealtime()
-            val total = readTotalFrames()
-            if (total != null) {
-                if (prevFrames >= 0 && now > prevFramesMs) {
-                    fresh = ((total - prevFrames) * 1000.0 / (now - prevFramesMs)).roundToInt().coerceAtLeast(0)
-                    lastFps = fresh
-                }
-                prevFrames = total
-                prevFramesMs = now
-            }
+        ui.post { onSample(null, cpu, gpu) }
+    }
+
+    // FPS on request: 10 s of frame counting, then the dump is switched off again. Only runs when the user asks.
+    private fun measureFps() {
+        Root.run("dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1")
+        val t0 = readTotalFrames()
+        val s0 = SystemClock.elapsedRealtime()
+        try { Thread.sleep(10_000) } catch (e: InterruptedException) { }
+        val t1 = readTotalFrames()
+        val s1 = SystemClock.elapsedRealtime()
+        Root.run("dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1")
+        if (t0 == null || t1 == null || s1 <= s0) {
+            ui.post { statusLine?.text = "FPS measure failed (no frame data)" }
+            return
         }
-        ui.post { onSample(fresh, cpu, gpu) }
+        val fps = ((t1 - t0) * 1000.0 / (s1 - s0)).roundToInt().coerceAtLeast(0)
+        lastFps = fps
+        ui.post { onMeasured(fps) }
+    }
+
+    private fun onMeasured(fps: Int) {
+        addHist(histFps, fps)
+        session?.fps?.add(fps, skipZero = true)
+        statFps?.set(fps, fps.toString())
+        statusLine?.text = "Measured $fps FPS over 10 s"
+        updateSum()
     }
 
     // Cumulative frame count of the display (timestats "totalFrames", in the legacy section at the top).
@@ -366,11 +408,8 @@ class PanelService : Service() {
         statCpu?.set(cpu, cpu?.let { "$it%" } ?: "-")
         statGpu?.set(gpu, gpu?.let { "$it%" } ?: "-")
         val gpuTxt = if (gpu == null) "GPU not readable" else "GPU OK"
-        statusLine?.text = if (lastFps == null) {
-            "FPS: first reading in about 5 s · CPU ${if (cpu == null) "-" else "OK"} · $gpuTxt"
-        } else {
-            "FPS from display frames, updates every 5 s · CPU ${if (cpu == null) "-" else "OK"} · $gpuTxt"
-        }
+        val fpsTxt = if (lastFps == null) "FPS: tap Measure FPS" else "FPS last measured: $lastFps"
+        statusLine?.text = "$fpsTxt · CPU ${if (cpu == null) "-" else "OK"} · $gpuTxt"
         updateSum()
     }
 
@@ -459,6 +498,11 @@ class PanelService : Service() {
         val sl = Ui.text(this, "Starting...", 10f, Ui.SUB)
         statusLine = sl
         mon.addView(sl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val measure = Ui.button(this, "Measure FPS (10 s)") {
+            measureReq = true
+            statusLine?.text = "Measuring FPS for 10 s, the game may stutter briefly..."
+        }
+        mon.addView(measure, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
         mon.setPadding(0, dp(10), 0, dp(6))
         // Everything below the header goes into one scroll area, so nothing gets cut off.
         val body = Ui.column(this)
